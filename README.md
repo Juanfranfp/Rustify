@@ -34,8 +34,15 @@ El instalador se genera con NSIS (`makensis rustify.nsi`) junto a `Rustify.exe`,
 
 Rustify consulta la última release de este repositorio. Si su versión es mayor que la instalada,
 muestra un aviso; con «Actualizar ahora» descarga `RustifyInstalador.exe` (solo desde github.com)
-y lo ejecuta en silencio. Para publicar una versión: subir una release con etiqueta `vX.Y.Z` y
-el instalador adjunto con el nombre exacto `RustifyInstalador.exe`.
+y lo ejecuta en silencio.
+
+## Publicar una versión nueva
+
+1. Cambia `version` en `Cargo.toml` (p. ej. `1.3.1`) y haz commit.
+2. `git tag v1.3.1 && git push origin v1.3.1`
+
+GitHub Actions (`.github/workflows/release.yml`) compila para Windows, descarga mpv y yt-dlp,
+construye el instalador con NSIS y crea la release con `RustifyInstalador.exe` adjunto.
 
 ## Datos
 
