@@ -130,7 +130,55 @@ fn main() {
         };
         std::process::exit(code);
     }
+    if !single_instance() {
+        return;
+    }
     launcher();
+}
+
+/// Solo una Rustify a la vez. Si ya hay otra abierta, trae su ventana al frente y sale.
+/// Espera hasta 4 s por si la anterior se está cerrando (p. ej. durante una actualización).
+#[cfg(windows)]
+fn single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+    let name: Vec<u16> = "Local\\Rustify-instancia-unica\0".encode_utf16().collect();
+    for intento in 0..8 {
+        // SAFETY: llamadas simples a la API de Windows con cadenas terminadas en cero.
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            if !h.is_null() && GetLastError() != ERROR_ALREADY_EXISTS {
+                // El manejador se queda abierto mientras viva el proceso vigilante.
+                std::mem::forget(h);
+                return true;
+            }
+            if !h.is_null() {
+                windows_sys::Win32::Foundation::CloseHandle(h);
+            }
+        }
+        if intento < 7 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    // Sigue habiendo otra: se muestra su ventana.
+    let title: Vec<u16> = "Rustify\0".encode_utf16().collect();
+    // SAFETY: igual que arriba.
+    unsafe {
+        let w = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !w.is_null() {
+            ShowWindow(w, SW_SHOW);
+            ShowWindow(w, SW_RESTORE);
+            SetForegroundWindow(w);
+        }
+    }
+    log::log("Ya había otra Rustify abierta: se muestra su ventana");
+    false
+}
+
+#[cfg(not(windows))]
+fn single_instance() -> bool {
+    true
 }
 
 /// Proceso vigilante: abre la interfaz y, si el sistema gráfico del PC falla al arrancar,
