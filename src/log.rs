@@ -107,3 +107,26 @@ pub fn last_open_step() -> Option<String> {
     }
     open
 }
+
+/// Informe listo para pegar: versión, sistema y las últimas líneas del registro.
+pub fn report(version: &str) -> String {
+    let mut out = format!("Rustify {version} · {} {}\n", std::env::consts::OS, std::env::consts::ARCH);
+    if let Some(dir) = dirs::config_dir().map(|d| d.join("Rustify")) {
+        for (f, label) in [("modo_grafico.txt", "Modo gráfico"), ("desactivado.txt", "Pasos desactivados")] {
+            if let Ok(t) = std::fs::read_to_string(dir.join(f)) {
+                out.push_str(&format!("{label}: {}\n", t.trim().replace('\n', ", ")));
+            }
+        }
+    }
+    out.push_str("--- registro (últimas 80 líneas) ---\n");
+    if let Some(p) = path() {
+        if let Ok(t) = std::fs::read_to_string(p) {
+            let lines: Vec<&str> = t.lines().collect();
+            let from = lines.len().saturating_sub(80);
+            out.push_str(&lines[from..].join("\n"));
+        } else {
+            out.push_str("(sin registro)");
+        }
+    }
+    out
+}

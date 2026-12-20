@@ -7,6 +7,7 @@ mod log;
 mod lyrics;
 mod spotify;
 mod store;
+mod suggest;
 mod theme;
 mod thumbs;
 mod updater;
@@ -71,6 +72,12 @@ struct App {
     import_open: bool,
     import_link: String,
     import_target: Option<usize>,
+    sugg: Vec<String>,
+    sugg_asked: String,
+    sugg_rx: Option<Receiver<(String, Vec<String>)>>,
+    sugg_open: bool,
+    last_typed: Instant,
+    report_copied: Option<Instant>,
     import: Arc<Mutex<ImportState>>,
     import_saved: bool,
     hotkey_note: Option<String>,
@@ -257,6 +264,12 @@ impl App {
             import_open: false,
             import_link: String::new(),
             import_target: None,
+            sugg: Vec::new(),
+            sugg_asked: String::new(),
+            sugg_rx: None,
+            sugg_open: false,
+            last_typed: Instant::now(),
+            report_copied: None,
             import: Arc::new(Mutex::new(ImportState::default())),
             import_saved: true,
             hotkey_note: None,
@@ -889,7 +902,87 @@ impl App {
             resp.request_focus();
         }
         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.sugg_open = false;
             self.start_search(&ctx);
+        }
+        // Sugerencias mientras se escribe
+        if resp.changed() {
+            self.last_typed = Instant::now();
+            self.sugg_open = true;
+        }
+        if let Some(rx) = &self.sugg_rx {
+            if let Ok((q, list)) = rx.try_recv() {
+                if q == self.query.trim() {
+                    self.sugg = list;
+                }
+                self.sugg_rx = None;
+            }
+        }
+        let typing = self.query.trim().to_string();
+        let wants = self.sugg_open && resp.has_focus() && typing.chars().count() >= 2 && yt::as_youtube_url(&typing).is_none();
+        if !wants && self.query.trim().is_empty() {
+            self.sugg.clear();
+        }
+        if wants && self.sugg_rx.is_none() && typing != self.sugg_asked {
+            let wait = self.last_typed.elapsed();
+            if wait >= std::time::Duration::from_millis(250) {
+                self.sugg_asked = typing.clone();
+                let (tx, rx) = mpsc::channel();
+                self.sugg_rx = Some(rx);
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let list = suggest::fetch(&typing);
+                    let _ = tx.send((typing, list));
+                    ctx2.request_repaint();
+                });
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(260) - wait);
+            }
+        }
+        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.sugg_open = false;
+        }
+        if self.sugg_open && !self.sugg.is_empty() {
+            let rows = self.sugg.len() as f32;
+            let area_rect = Rect::from_min_size(
+                pos2(search_rect.min.x + 8.0, search_rect.max.y + 6.0),
+                vec2(search_rect.width() - 16.0, rows * 34.0 + 14.0),
+            );
+            // Clic fuera de la barra y de la lista: se cierra
+            let pressed_outside = ui.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer.interact_pos().map(|p| !area_rect.contains(p) && !search_rect.contains(p)).unwrap_or(false)
+            });
+            if pressed_outside {
+                self.sugg_open = false;
+            } else {
+                let mut picked: Option<String> = None;
+                egui::Area::new(Id::new("sugg_area"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(area_rect.min)
+                    .show(&ctx, |ui| {
+                        let (r, _) = ui.allocate_exact_size(area_rect.size(), Sense::hover());
+                        let pp = ui.painter();
+                        pp.rect_filled(r, 16, Color32::from_rgba_unmultiplied(24, 24, 32, 240));
+                        pp.rect_stroke(r, 16, egui::Stroke::new(1.0, white(30)), egui::StrokeKind::Inside);
+                        for (i, s) in self.sugg.iter().enumerate() {
+                            let row = Rect::from_min_size(r.min + vec2(6.0, 7.0 + i as f32 * 34.0), vec2(r.width() - 12.0, 34.0));
+                            let resp = ui.interact(row, Id::new(("sugg", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                pp.rect_filled(row, 10, white(22));
+                            }
+                            pp.text(row.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, s, reg(14.5), TEXT);
+                            if resp.clicked() {
+                                picked = Some(s.clone());
+                            }
+                        }
+                    });
+                if let Some(s) = picked {
+                    self.query = s;
+                    self.sugg_open = false;
+                    self.start_search(&ctx);
+                }
+            }
         }
         if self.search_rx.is_some() {
             ui.put(
@@ -2108,6 +2201,17 @@ impl App {
                     && ui.add(egui::Button::new("Buscar ahora").corner_radius(18).min_size(vec2(120.0, 30.0))).clicked()
                 {
                     self.updater.check(&ctx2, false);
+                }
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new("Si algo falla").font(bold(16.0)).color(TEXT));
+                ui.label(egui::RichText::new("Copia un informe (versión, sistema y registro de errores) para pegármelo y poder arreglarlo.").color(TEXT_DIM));
+                let copied = self.report_copied.map(|t| t.elapsed().as_secs() < 3).unwrap_or(false);
+                if ui.add(egui::Button::new(if copied { "¡Copiado!" } else { "Copiar informe de errores" }).corner_radius(18).min_size(vec2(200.0, 32.0))).clicked() {
+                    ui.ctx().copy_text(log::report(updater::VERSION));
+                    self.report_copied = Some(Instant::now());
+                }
+                if copied {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                 }
                 ui.add_space(14.0);
                 ui.label(egui::RichText::new("Acerca de").font(bold(16.0)).color(TEXT));
