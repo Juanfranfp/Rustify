@@ -1,0 +1,84 @@
+name: Publicar versión
+
+# Para sacar una versión nueva:
+#   1. Cambia `version` en Cargo.toml (por ejemplo a 1.3.1) y haz commit.
+#   2. Crea la etiqueta:  git tag v1.3.1 && git push origin v1.3.1
+# GitHub compila el instalador y crea la release con RustifyInstalador.exe.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Comprobar que la etiqueta coincide con Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          cargo_v="$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')"
+          if [ "$tag" != "$cargo_v" ]; then
+            echo "La etiqueta v$tag no coincide con Cargo.toml ($cargo_v)"; exit 1
+          fi
+          echo "VERSION=$tag" >> "$GITHUB_ENV"
+
+      - name: Versión (ejecución manual)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: echo "VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')" >> "$GITHUB_ENV"
+
+      - name: Herramientas (mingw, NSIS, 7zip)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 nsis p7zip-full
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilar Rustify para Windows
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Descargar mpv (build genérica x86_64, sin «v3») y yt-dlp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p inst && cd inst
+          url=$(gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest \
+            --jq '[.assets[] | select(.name | test("^mpv-x86_64-[0-9]{8}-git-.*\\.7z$"))][0].browser_download_url')
+          [ -n "$url" ] || { echo "No encuentro la build de mpv"; exit 1; }
+          curl -fL "$url" -o mpv.7z
+          7z e -y mpv.7z mpv.exe
+          curl -fL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe -o yt-dlp.exe
+          test -s mpv.exe && test -s yt-dlp.exe
+
+      - name: Montar el instalador
+        run: |
+          cp target/x86_64-pc-windows-gnu/release/rustify.exe inst/Rustify.exe
+          cp assets/rustify.ico inst/rustify.ico
+          sed "s/^!define VERSION .*/!define VERSION \"$VERSION\"/" rustify.nsi > inst/rustify.nsi
+          cd inst && makensis rustify.nsi
+          ls -la RustifyInstalador.exe
+
+      - name: Crear la release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" inst/RustifyInstalador.exe \
+            --title "Rustify $VERSION" --generate-notes
+
+      - name: Guardar el instalador (ejecución manual)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustifyInstalador
+          path: inst/RustifyInstalador.exe
