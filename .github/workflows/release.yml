@@ -9,6 +9,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Etiqueta de una release que ya existe (p. ej. v1.3.0): se le adjunta el instalador. Vacío = solo compilar."
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -75,6 +80,12 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" inst/RustifyInstalador.exe \
             --title "Rustify $VERSION" --generate-notes
+
+      - name: Adjuntar el instalador a una release existente
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.tag }}" inst/RustifyInstalador.exe --clobber
 
       - name: Guardar el instalador (ejecución manual)
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
