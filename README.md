@@ -47,3 +47,12 @@ construye el instalador con NSIS y crea la release con `RustifyInstalador.exe` a
 ## Datos
 
 Se guardan en `%APPDATA%\Rustify` (playlists, ajustes, historial, registro de errores).
+
+## Publicar una versión (automático)
+
+1. Sube el número de versión en `Cargo.toml` (por ejemplo `1.3.1`) y haz commit.
+2. Crea y sube la etiqueta: `git tag v1.3.1 && git push origin v1.3.1`.
+3. GitHub Actions (`.github/workflows/release.yml`) compila, crea `RustifyInstalador.exe` con mpv y
+   yt-dlp dentro, y publica la release. La app instalada la detecta sola.
+
+La etiqueta tiene que coincidir con la versión de `Cargo.toml`; si no, el proceso se para.
