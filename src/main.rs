@@ -120,8 +120,41 @@ fn ready_file() -> Option<std::path::PathBuf> {
     Some(dirs::config_dir()?.join("Rustify").join("ui_lista"))
 }
 
+/// Arranque automático con Windows: la ventana se esconde en la bandeja.
+static HIDE_AT_START: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+fn set_autostart(on: bool) {
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ};
+    let key: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0".encode_utf16().collect();
+    let name: Vec<u16> = "Rustify\0".encode_utf16().collect();
+    // SAFETY: cadenas terminadas en cero y tamaños en bytes correctos.
+    unsafe {
+        let mut h = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_SET_VALUE, &mut h) != 0 {
+            return;
+        }
+        if on {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+            let val: Vec<u16> = format!("\"{exe}\" --oculto\0").encode_utf16().collect();
+            RegSetValueExW(h, name.as_ptr(), 0, REG_SZ, val.as_ptr() as *const u8, (val.len() * 2) as u32);
+        } else {
+            RegDeleteValueW(h, name.as_ptr());
+        }
+        RegCloseKey(h);
+    }
+}
+
+#[cfg(not(windows))]
+fn set_autostart(_on: bool) {}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--oculto") {
+        // lo hereda el proceso de la interfaz
+        // SAFETY: aún no hay otros hilos.
+        unsafe { std::env::set_var("RUSTIFY_OCULTO", "1") };
+    }
     if args.iter().any(|a| a == "--ui") {
         let mode = std::env::var("RUSTIFY_MODE").unwrap_or_else(|_| "dx12".into());
         let code = match run_ui(&mode) {
@@ -246,6 +279,9 @@ fn run_ui(mode: &str) -> eframe::Result {
     ));
     DISABLED.set(disabled).ok();
     MODE.set(mode.to_string()).ok();
+    if std::env::var("RUSTIFY_OCULTO").is_ok() {
+        HIDE_AT_START.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Rustify")
@@ -281,6 +317,7 @@ impl App {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(Arc::new(window_icon()))));
             log::ok("icono");
         }
+        store::backup_daily();
         let data = store::load();
         let ctx = cc.egui_ctx.clone();
         let init = engine::Init { volume: data.volume, repeat: data.repeat, shuffle: data.shuffle, eq: data.eq, normalize: data.normalize, session: store::load_session(), autoplay: data.autoplay };
@@ -2191,6 +2228,10 @@ impl App {
                     self.persist();
                 }
                 ui.label(egui::RichText::new("Para salir del todo: clic derecho en el icono de la bandeja → Salir.").small().color(TEXT_FAINT));
+                if ui.checkbox(&mut self.data.autostart, "Iniciar Rustify con Windows (abre directo en la bandeja)").changed() {
+                    set_autostart(self.data.autostart);
+                    self.persist();
+                }
                 ui.add_space(14.0);
                 ui.label(egui::RichText::new("Reproducción").font(bold(16.0)).color(TEXT));
                 if ui.checkbox(&mut self.data.autoplay, "Radio automática: al acabar la cola, seguir con canciones parecidas").changed() {
@@ -2205,6 +2246,7 @@ impl App {
                     "Ctrl + ← / →: canción anterior / siguiente",
                     "↑ / ↓: volumen",
                     "M: silenciar",
+                    "L: me gusta · S: aleatorio · R: repetir",
                     "Ctrl + F: buscar",
                 ] {
                     ui.label(egui::RichText::new(line).color(TEXT_DIM));
@@ -2622,6 +2664,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frames += 1;
+        // Arranque con Windows: tras dibujar el primer cuadro, la ventana se esconde en la bandeja.
+        #[cfg(windows)]
+        if self.frames >= 3 && self.tray.is_some() && HIDE_AT_START.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            hide_window(self.hwnd);
+        }
         if self.frames == 1 {
             log::step("primer dibujo");
         } else if self.frames == 2 {
@@ -2682,6 +2729,26 @@ impl eframe::App for App {
                 let v = (self.data.volume + if up { 5.0 } else { -5.0 }).clamp(0.0, 100.0);
                 self.data.volume = v;
                 self.send(Cmd::SetVolume(v));
+                self.persist();
+            }
+            let (key_l, key_s, key_r) = ctx.input(|i| (i.key_pressed(Key::L), i.key_pressed(Key::S), i.key_pressed(Key::R)));
+            if key_l {
+                if let Some(t) = st.current.clone() {
+                    self.toggle_like(&t);
+                }
+            }
+            if key_s {
+                self.data.shuffle = !self.data.shuffle;
+                self.send(Cmd::SetShuffle(self.data.shuffle));
+                self.persist();
+            }
+            if key_r {
+                self.data.repeat = match self.data.repeat {
+                    Repeat::Off => Repeat::All,
+                    Repeat::All => Repeat::One,
+                    Repeat::One => Repeat::Off,
+                };
+                self.send(Cmd::SetRepeat(self.data.repeat));
                 self.persist();
             }
             if m {

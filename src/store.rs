@@ -43,11 +43,14 @@ pub struct Data {
     pub search_source: String,
     #[serde(default = "yes")]
     pub check_updates: bool,
+    /// Abrir Rustify al iniciar sesión en Windows (directo a la bandeja).
+    #[serde(default)]
+    pub autostart: bool,
 }
 
 impl Default for Data {
     fn default() -> Self {
-        Self { discord_client_id: String::new(), close_to_tray: true, autoplay: true, liked: vec![], volume: 70.0, playlists: vec![], repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, search_source: String::new(), check_updates: true }
+        Self { discord_client_id: String::new(), close_to_tray: true, autoplay: true, liked: vec![], volume: 70.0, playlists: vec![], repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, search_source: String::new(), check_updates: true, autostart: false }
     }
 }
 
@@ -87,11 +90,37 @@ pub fn save_session(s: Option<&Session>) {
     }
 }
 
+fn read_data(p: &std::path::Path) -> Option<Data> {
+    serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+}
+
+/// Carga los datos. Si `data.json` está dañado, usa la copia de seguridad (`data.bak.json`).
 pub fn load() -> Data {
-    path()
-        .and_then(|p| std::fs::read(p).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    let Some(d) = dir() else { return Data::default() };
+    let main = d.join("data.json");
+    if let Some(data) = read_data(&main) {
+        return data;
+    }
+    if main.exists() {
+        crate::log::log("data.json no se pudo leer: se usa la copia de seguridad");
+        if let Some(data) = read_data(&d.join("data.bak.json")) {
+            return data;
+        }
+    }
+    Data::default()
+}
+
+/// Copia de seguridad diaria de las playlists y favoritos (solo si data.json es válido).
+pub fn backup_daily() {
+    let Some(d) = dir() else { return };
+    let (main, bak) = (d.join("data.json"), d.join("data.bak.json"));
+    if read_data(&main).is_none() {
+        return;
+    }
+    let old = std::fs::metadata(&bak).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    if old.is_none_or(|e| e.as_secs() > 24 * 3600) {
+        let _ = std::fs::copy(&main, &bak);
+    }
 }
 
 pub fn save(d: &Data) {
