@@ -29,19 +29,23 @@ struct Decoded {
 
 pub struct Thumbs {
     map: HashMap<String, Slot>,
+    /// Orden de llegada de las portadas listas, para liberar las más antiguas.
+    order: std::collections::VecDeque<String>,
     req_tx: Sender<String>,
     res_rx: Receiver<Result<Decoded, String>>,
     pub default_bg: TextureHandle,
 }
 
 const SQUARE: u32 = 180;
+/// Máximo de portadas en memoria (≈140 KB cada una).
+const MAX_ART: usize = 220;
 
 impl Thumbs {
     pub fn new(ctx: &egui::Context) -> Self {
         let (req_tx, req_rx) = mpsc::channel::<String>();
         let (res_tx, res_rx) = mpsc::channel();
         let req_rx = Arc::new(Mutex::new(req_rx));
-        for _ in 0..4 {
+        for _ in 0..2 {
             let rx = req_rx.clone();
             let tx = res_tx.clone();
             let ctx = ctx.clone();
@@ -58,7 +62,7 @@ impl Thumbs {
             });
         }
         let default_bg = ctx.load_texture("default_bg", default_background(), TextureOptions::LINEAR);
-        Self { map: HashMap::new(), req_tx, res_rx, default_bg }
+        Self { map: HashMap::new(), order: Default::default(), req_tx, res_rx, default_bg }
     }
 
     /// Recoge lo que hayan terminado los hilos y crea las texturas.
@@ -68,7 +72,13 @@ impl Thumbs {
                 Ok(d) => {
                     let square = ctx.load_texture(format!("sq_{}", d.id), d.square, TextureOptions::LINEAR);
                     let bg = ctx.load_texture(format!("bg_{}", d.id), d.bg, TextureOptions::LINEAR);
+                    self.order.push_back(d.id.clone());
                     self.map.insert(d.id, Slot::Ready(Arc::new(Art { square, bg, accent: d.accent })));
+                    while self.order.len() > MAX_ART {
+                        if let Some(old) = self.order.pop_front() {
+                            self.map.remove(&old); // se vuelve a pedir si hace falta
+                        }
+                    }
                 }
                 Err(id) => {
                     self.map.insert(id, Slot::Failed);

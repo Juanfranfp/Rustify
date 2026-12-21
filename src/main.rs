@@ -2514,6 +2514,7 @@ fn window_hwnd(cc: &eframe::CreationContext<'_>) -> Option<usize> {
 #[cfg(windows)]
 fn show_window(hwnd: Option<usize>, ctx: &egui::Context) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+    eco_mode(false);
     if let Some(h) = hwnd {
         unsafe {
             ShowWindow(h as _, SW_SHOW);
@@ -2524,8 +2525,25 @@ fn show_window(hwnd: Option<usize>, ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+/// Con la ventana en la bandeja, Windows ejecuta Rustify en modo eficiencia (menos CPU y batería).
+/// El audio lo lleva mpv, que es otro proceso y no se ve afectado.
+#[cfg(windows)]
+fn eco_mode(on: bool) {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE};
+    let st = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    // SAFETY: estructura válida y tamaño correcto.
+    unsafe {
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st as *const _ as *const _, std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32);
+    }
+}
+
 #[cfg(windows)]
 fn hide_window(hwnd: Option<usize>) {
+    eco_mode(true);
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
     if let Some(h) = hwnd {
         unsafe {

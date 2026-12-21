@@ -230,6 +230,16 @@ fn spawn_mpv(volume: f64, af: &str, loop_one: bool) -> Result<Ipc, String> {
             "--force-window=no",
             "--ytdl=no",
             "--cache=yes",
+            // Poco consumo: sin configuración externa, sin vídeo, buffers pequeños
+            "--no-config",
+            "--vo=null",
+            "--no-osc",
+            "--no-input-default-bindings",
+            "--input-media-keys=no",
+            "--demuxer-max-bytes=16MiB",
+            "--demuxer-max-back-bytes=2MiB",
+            "--demuxer-readahead-secs=45",
+            "--audio-buffer=0.3",
             "--audio-display=no",
             &format!("--volume={volume}"),
             &format!("--input-ipc-server={path}"),
@@ -315,6 +325,8 @@ struct Engine {
     speed: f64,
     fade: f64,
     last_gain: f64,
+    /// Nada suena (pausa o sin mpv): se consulta a mpv con menos frecuencia para gastar menos.
+    idle: bool,
 }
 
 impl Engine {
@@ -335,7 +347,7 @@ impl Engine {
             appended: None, gapless_ok: true,
             last_session: Instant::now(), saved_session: None,
             autoplay: init.autoplay, radio_for: None, waiting_radio: false,
-            sleep_deadline: None, sleep_end_of_track: false, start_paused: false, speed: 1.0, fade: 0.0, last_gain: 0.0,
+            sleep_deadline: None, sleep_end_of_track: false, start_paused: false, speed: 1.0, fade: 0.0, last_gain: 0.0, idle: true,
         };
         if let Some(se) = init.session {
             // Restaurar la última canción en pausa; al dar a play sigue en ese segundo
@@ -370,17 +382,22 @@ impl Engine {
     fn run(mut self) {
         let mut last_poll = Instant::now() - Duration::from_secs(1);
         loop {
-            match self.rx.recv_timeout(Duration::from_millis(250)) {
+            let period = Duration::from_millis(if self.idle { 1000 } else { 250 });
+            match self.rx.recv_timeout(period) {
                 Ok(Cmd::Quit) => {
                     self.save_session(true);
                     kill_mpv();
                     std::process::exit(0);
                 }
-                Ok(cmd) => self.handle(cmd),
+                Ok(cmd) => {
+                    self.handle(cmd);
+                    // tras una orden, consultar enseguida para que la interfaz se actualice sin retraso
+                    last_poll = Instant::now() - Duration::from_secs(1);
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if last_poll.elapsed() >= Duration::from_millis(250) {
+            if last_poll.elapsed() >= period {
                 last_poll = Instant::now();
                 self.poll();
                 self.maybe_prefetch();
@@ -894,6 +911,7 @@ impl Engine {
             crate::log::log("Temporizador: música pausada");
         }
         let Some(ipc) = self.ipc.as_mut() else {
+            self.idle = true;
             self.publish();
             return;
         };
@@ -928,6 +946,7 @@ impl Engine {
                     s.paused = paused;
                     s.volume = vol;
                 }
+                self.idle = paused && !self.loading;
                 if !paused {
                     self.apply_fade(Some((time, dur)));
                 }
