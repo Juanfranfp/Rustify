@@ -322,6 +322,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let init = engine::Init { volume: data.volume, repeat: data.repeat, shuffle: data.shuffle, eq: data.eq, normalize: data.normalize, session: store::load_session(), autoplay: data.autoplay };
         let (tx, shared) = engine::start(init, move || ctx.request_repaint());
+        let _ = tx.send(Cmd::SetFade(data.fade_secs));
 
         let (dl_state, dl_tx) = start_downloader(cc.egui_ctx.clone());
         #[allow(unused_mut)]
@@ -2238,6 +2239,14 @@ impl App {
                     self.send(Cmd::SetAutoplay(self.data.autoplay));
                     self.persist();
                 }
+                ui.add_space(6.0);
+                let mut fade = self.data.fade_secs as f32;
+                if ui.add(egui::Slider::new(&mut fade, 0.0..=10.0).step_by(1.0).text("Fundido entre canciones (s)")).changed() {
+                    self.data.fade_secs = fade as f64;
+                    self.send(Cmd::SetFade(self.data.fade_secs));
+                    self.persist();
+                }
+                ui.label(egui::RichText::new("La canción baja de volumen al final y la siguiente entra suave. 0 = desactivado.").small().color(TEXT_FAINT));
                 ui.add_space(14.0);
                 ui.label(egui::RichText::new("Atajos de teclado").font(bold(16.0)).color(TEXT));
                 for line in [

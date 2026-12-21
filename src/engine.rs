@@ -43,6 +43,8 @@ pub enum Cmd {
     /// Temporizador: Some(minutos) / None = cancelar. 0 = al acabar la canción
     SleepTimer(Option<u32>),
     SetSpeed(f64),
+    /// Segundos de fundido de salida/entrada entre canciones (0 = desactivado).
+    SetFade(f64),
     // interno
     Radio(String, Result<Vec<Track>, String>),
     Resolved(u64, String, Result<(String, Option<String>), String>),
@@ -255,6 +257,17 @@ const URL_TTL: Duration = Duration::from_secs(4 * 3600);
 
 type Resolved = (String, Option<String>);
 
+/// Ganancia (dB) para el fundido: baja en los últimos `fade` s y sube en los primeros `fade` s.
+fn fade_gain_db(time: f64, dur: f64, fade: f64, has_next: bool) -> f64 {
+    if fade <= 0.0 || dur < fade * 2.5 {
+        return 0.0;
+    }
+    let to_amp = |x: f64| (20.0 * x.clamp(0.03, 1.0).log10()).min(0.0);
+    let fin = if time < fade { to_amp(time / fade) } else { 0.0 };
+    let fout = if has_next && dur - time < fade { to_amp((dur - time) / fade) } else { 0.0 };
+    fin.min(fout)
+}
+
 struct Engine {
     rx: Receiver<Cmd>,
     tx: Sender<Cmd>,
@@ -300,6 +313,8 @@ struct Engine {
     sleep_end_of_track: bool,
     start_paused: bool,
     speed: f64,
+    fade: f64,
+    last_gain: f64,
 }
 
 impl Engine {
@@ -320,7 +335,7 @@ impl Engine {
             appended: None, gapless_ok: true,
             last_session: Instant::now(), saved_session: None,
             autoplay: init.autoplay, radio_for: None, waiting_radio: false,
-            sleep_deadline: None, sleep_end_of_track: false, start_paused: false, speed: 1.0,
+            sleep_deadline: None, sleep_end_of_track: false, start_paused: false, speed: 1.0, fade: 0.0, last_gain: 0.0,
         };
         if let Some(se) = init.session {
             // Restaurar la última canción en pausa; al dar a play sigue en ese segundo
@@ -336,6 +351,7 @@ impl Engine {
             match spawn_mpv(self.volume, &af, self.repeat == Repeat::One) {
                 Ok(i) => {
                     self.ipc = Some(i);
+                    self.last_gain = 0.0;
                     self.appended = None;
                     if let Some(ipc) = self.ipc.as_mut() {
                         let _ = ipc.set("prefetch-playlist", json!(true));
@@ -453,8 +469,9 @@ impl Engine {
             }
             Cmd::SetVolume(v) => {
                 self.volume = v;
+                let amp = 10f64.powf(self.last_gain / 20.0);
                 if let Some(ipc) = self.ipc.as_mut() {
-                    let _ = ipc.set("volume", json!(v));
+                    let _ = ipc.set("volume", json!(v * amp));
                 }
             }
             Cmd::SetRepeat(r) => {
@@ -502,6 +519,10 @@ impl Engine {
                     let _ = ipc.set("speed", json!(self.speed));
                 }
                 self.force_notify = true;
+            }
+            Cmd::SetFade(v) => {
+                self.fade = v.clamp(0.0, 12.0);
+                self.apply_fade(None);
             }
             Cmd::SetAutoplay(b) => {
                 self.autoplay = b;
@@ -810,6 +831,24 @@ impl Engine {
         self.force_notify = true;
     }
 
+    /// Fundido de salida al final de cada canción y de entrada al principio de la siguiente.
+    /// Baja y sube el volumen real de mpv; el volumen elegido por el usuario se guarda aparte.
+    fn apply_fade(&mut self, pos: Option<(f64, f64)>) {
+        let has_next = !self.queue.is_empty() || self.appended.is_some() || self.repeat != Repeat::Off;
+        let gain = match pos {
+            Some((t, d)) if self.fade > 0.0 => fade_gain_db(t, d, self.fade, has_next),
+            _ => 0.0,
+        };
+        if (gain - self.last_gain).abs() < 0.4 && !(gain == 0.0 && self.last_gain != 0.0) {
+            return;
+        }
+        if let Some(ipc) = self.ipc.as_mut() {
+            if ipc.set("volume", json!(self.volume * 10f64.powf(gain / 20.0))).is_ok() {
+                self.last_gain = gain;
+            }
+        }
+    }
+
     fn rand(&mut self) -> u64 {
         // xorshift64
         let mut x = self.rng;
@@ -862,7 +901,7 @@ impl Engine {
             let time = ipc.get("time-pos")?.as_f64().unwrap_or(0.0);
             let dur = ipc.get("duration")?.as_f64().unwrap_or(0.0);
             let paused = ipc.get("pause")?.as_bool().unwrap_or(false);
-            let vol = ipc.get("volume")?.as_f64().unwrap_or(self.volume);
+            let vol = self.volume; // el volumen real de mpv varía con el fundido
             // id de la entrada que suena (detecta el empalme aunque se pierda el evento)
             let pos = ipc.get("playlist-playing-pos")?.as_i64();
             let eid = match pos {
@@ -889,7 +928,9 @@ impl Engine {
                     s.paused = paused;
                     s.volume = vol;
                 }
-                self.volume = vol;
+                if !paused {
+                    self.apply_fade(Some((time, dur)));
+                }
             }
             Err(_) => {
                 self.ipc = None;
@@ -1048,6 +1089,17 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fade_curve() {
+        assert_eq!(fade_gain_db(60.0, 200.0, 4.0, true), 0.0);
+        assert!(fade_gain_db(0.2, 200.0, 4.0, true) < -20.0);
+        assert!(fade_gain_db(2.0, 200.0, 4.0, true) > -8.0);
+        assert!(fade_gain_db(198.0, 200.0, 4.0, true) < -3.0);
+        assert_eq!(fade_gain_db(198.0, 200.0, 4.0, false), 0.0); // sin siguiente: no baja
+        assert_eq!(fade_gain_db(1.0, 5.0, 4.0, true), 0.0); // canción demasiado corta
+        assert_eq!(fade_gain_db(0.1, 200.0, 0.0, true), 0.0);
+    }
+
     fn t(id: &str) -> Track {
         Track { id: id.into(), title: id.into(), artist: String::new(), duration: None }
     }

@@ -43,6 +43,9 @@ pub struct Data {
     pub search_source: String,
     #[serde(default = "yes")]
     pub check_updates: bool,
+    /// Segundos de fundido entre canciones (0 = desactivado).
+    #[serde(default = "fade_default")]
+    pub fade_secs: f64,
     /// Abrir Rustify al iniciar sesión en Windows (directo a la bandeja).
     #[serde(default)]
     pub autostart: bool,
@@ -50,8 +53,12 @@ pub struct Data {
 
 impl Default for Data {
     fn default() -> Self {
-        Self { discord_client_id: String::new(), close_to_tray: true, autoplay: true, liked: vec![], volume: 70.0, playlists: vec![], repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, search_source: String::new(), check_updates: true, autostart: false }
+        Self { discord_client_id: String::new(), close_to_tray: true, autoplay: true, liked: vec![], volume: 70.0, playlists: vec![], repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, search_source: String::new(), check_updates: true, autostart: false, fade_secs: 3.0 }
     }
+}
+
+fn fade_default() -> f64 {
+    3.0
 }
 
 fn yes() -> bool {
