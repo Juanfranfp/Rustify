@@ -23,7 +23,7 @@ class UiTest {
     private fun fallo() {
         val main = android.os.Looper.getMainLooper().thread.stackTrace.take(25).joinToString("\n  ")
         val tree = java.io.ByteArrayOutputStream().also { o -> runCatching { d.dumpWindowHierarchy(o) }.onFailure { o.write("$it".toByteArray()) } }
-        println("HILO PRINCIPAL:\n  $main\nPANTALLA: ${tree.toString().take(1500)}")
+        println("HILO PRINCIPAL:\n  $main\nPANTALLA: ${Regex("(?:text|content-desc)=\"([^\"]+)\"").findAll(tree.toString()).map { it.groupValues[1] }.toList()} (${tree.size()} bytes)")
         shot("fallo")
     }
     private fun find(text: String) = d.wait(Until.findObject(By.text(text)), 10_000).also { if (it == null) fallo(); assertNotNull("no aparece «$text»", it) }

@@ -1,6 +1,8 @@
 package com.juanfran.rustify
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import androidx.media3.common.Player
@@ -37,16 +39,21 @@ class PlaybackTest {
         p = onMain { PlayerState(ctx).also { it.connect() } }
     }
 
+    /** Como quien pausa y quita la app de las recientes: el servicio tiene que acabar cerrándose. */
+    @Suppress("DEPRECATION")
     private fun close() {
-        onMain { screen?.finish(); if (::p.isInitialized) p.disconnect() }
+        val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        if (::p.isInitialized) {
+            onMain { if (p.isPlaying || p.isLoading) p.toggle() }
+            waitFor(5, "pausa para cerrar") { !p.isPlaying && !p.isLoading }
+        }
+        onMain { am.appTasks.forEach { it.finishAndRemoveTask() }; if (::p.isInitialized) p.disconnect() }
         screen = null
-        SystemClock.sleep(1000)
-        onMain { ctx.stopService(Intent(ctx, PlaybackService::class.java)) }
-        SystemClock.sleep(1500)
+        waitFor(10, "se cierra el servicio") { am.getRunningServices(50).none { it.service.className == PlaybackService::class.java.name } }
+        SystemClock.sleep(500)
     }
 
     @After fun end() {
-        onMain { if (p.isPlaying) p.toggle() }
         close()
     }
 

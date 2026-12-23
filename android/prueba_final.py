@@ -44,8 +44,8 @@ def tap(text, timeout=25):
     """Pulsa lo que tenga ese texto o descripción."""
     end = time.time() + timeout
     while time.time() < end:
-        out = sh("rm -f /sdcard/v.xml; uiautomator dump /sdcard/v.xml 2>&1")
-        x = sh("cat /sdcard/v.xml")
+        out = sh("rm -f /data/local/tmp/v.xml; uiautomator dump /data/local/tmp/v.xml 2>&1")
+        x = sh("cat /data/local/tmp/v.xml")
         m = re.search(r'(?:text|content-desc)="%s"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % re.escape(text), x)
         if m:
             a, b, c, d = map(int, m.groups())
