@@ -76,7 +76,11 @@ class PlayerState(context: Context) {
         speed = p.playbackParameters.speed
     }
 
-    private fun run(f: (MediaController) -> Unit) { c?.let(f) ?: run { pending = f } }
+    /** Si el servicio aún está arrancando, la orden se guarda y se ejecuta al conectar. */
+    private fun run(f: (MediaController) -> Unit) {
+        val now = c
+        if (now != null) f(now) else pending = f
+    }
 
     fun play(tracks: List<Track>, at: Int = 0) = run { p ->
         if (tracks.isEmpty()) return@run

@@ -25,6 +25,11 @@ def shot(name):
         f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout)
 
 
+def media(key):
+    """Lo mismo que envían unos auriculares."""
+    sh(f"{'cmd media_session' if SDK >= 29 else 'media'} dispatch {key}")
+
+
 def tap(text, timeout=25):
     """Pulsa lo que tenga ese texto o descripción."""
     end = time.time() + timeout
@@ -38,6 +43,7 @@ def tap(text, timeout=25):
             return
         time.sleep(0.5)
     shot("fallo")
+    print("en pantalla:", re.findall(r'(?:text|content-desc)="([^"]+)"', x))
     raise AssertionError(f"no aparece «{text}»")
 
 
@@ -74,6 +80,8 @@ def main(apk):
     adb("root"); time.sleep(3); adb("wait-for-device")
     adb("install", "-r", apk, check=True)
     adb("logcat", "-c")
+    global SDK
+    SDK = int(sh("getprop ro.build.version.sdk"))
 
     # Primer arranque, vacío: crea sus carpetas.
     sh(f"monkey -p {P} -c android.intent.category.LAUNCHER 1")
@@ -106,10 +114,10 @@ def main(apk):
     print(f"  bien: 20 s con la pantalla apagada, {a:.0f} s -> {b:.0f} s")
 
     wait("pasa sola a la segunda con la pantalla apagada", lambda: "Prueba 2" in playing()[2] and playing()[0], 60)
-    sh("input keyevent 85"); wait("pausa desde los auriculares", lambda: not playing()[0])
-    sh("input keyevent 85"); wait("sigue desde los auriculares", lambda: playing()[0])
-    sh("input keyevent 87"); wait("siguiente desde los auriculares", lambda: "Prueba 3" in playing()[2])
-    sh("input keyevent 85"); wait("pausa", lambda: not playing()[0])
+    media("play-pause"); wait("pausa desde los auriculares", lambda: not playing()[0])
+    media("play-pause"); wait("sigue desde los auriculares", lambda: playing()[0])
+    media("next"); wait("siguiente desde los auriculares", lambda: "Prueba 3" in playing()[2])
+    media("play-pause"); wait("pausa", lambda: not playing()[0])
 
     print("== memoria =="); print("\n".join(l for l in sh(f"dumpsys meminfo {P}").splitlines() if "TOTAL" in l)[:300])
 

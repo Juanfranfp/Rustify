@@ -20,9 +20,9 @@ class UiTest {
     private val shots = File(inst.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
 
     private fun shot(name: String) { SystemClock.sleep(700); d.takeScreenshot(File(shots, "$name.png")) }
-    private fun find(text: String) = d.wait(Until.findObject(By.text(text)), 10_000).also { assertNotNull("no aparece «$text»", it) }
-    private fun desc(text: String) = d.wait(Until.findObject(By.desc(text)), 10_000).also { assertNotNull("no aparece [$text]", it) }
-    private fun tag(id: String) = d.wait(Until.findObject(By.res(id)), 10_000).also { assertNotNull("no aparece #$id", it) }
+    private fun find(text: String) = d.wait(Until.findObject(By.text(text)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece «$text»", it) }
+    private fun desc(text: String) = d.wait(Until.findObject(By.desc(text)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece [$text]", it) }
+    private fun tag(id: String) = d.wait(Until.findObject(By.res(id)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece #$id", it) }
     private fun secs() = tag("tiempo").text.split(":").fold(0) { a, s -> a * 60 + s.toInt() }
 
     @Test fun mainFlow() {
