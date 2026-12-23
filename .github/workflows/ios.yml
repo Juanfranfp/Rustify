@@ -12,10 +12,11 @@ on:
 permissions:
   contents: read
 
+# Cuatro trabajos independientes, a la vez.
 jobs:
-  ios:
+  pruebas:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: ios
@@ -45,6 +46,31 @@ jobs:
             -only-testing:RustifyTests -skip-testing:RustifyTests/LiveTests -parallel-testing-enabled NO 2>&1 \
             | grep -E "error:|Test Case .*(passed|failed)|Executed|TEST|rash"
 
+  interfaz:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar el proyecto
+        run: |
+          xcodebuild -version
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+          id=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl list devices available | grep "$id"
+          echo "SIM=$id" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/shots"
+
+      - name: Compilar para el simulador
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project Rustify.xcodeproj -scheme Rustify -destination "id=$SIM" \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "error:|warning: .*ios/Rustify|BUILD|TEST BUILD|Resolved|failed" | sort -u
+
       - name: Prueba de la interfaz
         if: ${{ !cancelled() }}
         env:
@@ -65,14 +91,66 @@ jobs:
             echo "SHOT-BEGIN ${f%.png}"; base64 -b 4000 -i "${f%.png}.jpg"; echo "SHOT-END"
           done
 
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: capturas
+          path: ${{ runner.temp }}/shots/*.png
+          if-no-files-found: ignore
+
+  youtube:
+    runs-on: macos-26
+    timeout-minutes: 45
+    # Informativo: YouTube suele bloquear los servidores, así que no tumba el resultado.
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar el proyecto
+        run: |
+          xcodebuild -version
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+          id=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl list devices available | grep "$id"
+          echo "SIM=$id" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/shots"
+
+      - name: Compilar para el simulador
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project Rustify.xcodeproj -scheme Rustify -destination "id=$SIM" \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO 2>&1 | grep -E "error:|warning: .*ios/Rustify|BUILD|TEST BUILD|Resolved|failed" | sort -u
+
       - name: Pruebas contra YouTube real (informativas)
         if: ${{ !cancelled() }}
-        continue-on-error: true
         run: |
           set -o pipefail
           xcodebuild test-without-building -project Rustify.xcodeproj -scheme Rustify -destination "id=$SIM" -derivedDataPath build/dd \
             -only-testing:RustifyTests/LiveTests -parallel-testing-enabled NO 2>&1 \
             | grep -E "LIVE|error:|Test Case .*(passed|failed)|Executed|TEST|rash"
+
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar el proyecto
+        run: |
+          xcodebuild -version
+          which xcodegen || brew install xcodegen
+          xcodegen generate
+          id=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl list devices available | grep "$id"
+          echo "SIM=$id" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/shots"
 
       - name: IPA sin firmar
         run: |
@@ -87,13 +165,8 @@ jobs:
           plutil -p build/Payload/Rustify.app/Info.plist | grep -E "BundleIdentifier|ShortVersion|MinimumOS|UIBackgroundModes|audio"
 
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: Rustify-iOS
           path: ios/build/Rustify.ipa
-
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: capturas
-          path: ${{ runner.temp }}/shots/*.png
           if-no-files-found: ignore
