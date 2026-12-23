@@ -1,6 +1,6 @@
 # Rustify
 
-Reproductor de música ligero para Windows, hecho en Rust por **Juanfran**. Sin Premium, sin cuenta:
+Reproductor de música ligero para Windows y Linux, hecho en Rust por **Juanfran**. Sin Premium, sin cuenta:
 el audio sale de YouTube (yt-dlp + mpv) y la interfaz es una ventana propia con estilo «liquid glass».
 
 ## Qué hace
@@ -19,6 +19,16 @@ Descarga `RustifyInstalador.exe` de la última [release](../../releases/latest) 
 Se instala para tu usuario (no pide administrador) e incluye mpv y yt-dlp.
 
 Requisitos: Windows 10 u 11 de 64 bits.
+
+### Linux (en pruebas)
+
+Descarga `Rustify-x86_64.AppImage`, márcalo como ejecutable (`chmod +x`) y ábrelo. Incluye mpv, yt-dlp y Deno,
+se añade solo al menú de aplicaciones y se actualiza a sí mismo.
+
+- PC de 64 bits con glibc 2.30 o posterior (de 2020 en adelante) y PulseAudio o PipeWire.
+- En GNOME, la bandeja necesita la extensión *AppIndicator* (Ubuntu ya la trae). Sin bandeja, al cerrar la ventana se cierra Rustify.
+- En Wayland usa XWayland, porque Wayland no permite esconder la ventana ni dejar el mini-reproductor encima.
+  Con `RUSTIFY_WAYLAND=1` se fuerza Wayland y se pierden esas dos funciones.
 
 ## Compilar
 
@@ -47,3 +57,6 @@ construye el instalador con NSIS y crea la release con `RustifyInstalador.exe` a
 ## Datos
 
 Se guardan en `%APPDATA%\Rustify` (playlists, ajustes, historial, registro de errores).
+
+Linux: `cargo build --release` y `linux/empaquetar.sh target/release/rustify salida` monta el AppImage.
+Tests completos, con mpv de verdad y sin internet: `pruebas/probar.sh`.

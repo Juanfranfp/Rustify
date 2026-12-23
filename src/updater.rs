@@ -12,7 +12,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO_URL: &str = "https://github.com/Juanfranfp/Rustify";
 const API: &str = "https://api.github.com/repos/Juanfranfp/Rustify/releases/latest";
+#[cfg(not(target_os = "linux"))]
 const ASSET: &str = "RustifyInstalador.exe";
+#[cfg(target_os = "linux")]
+const ASSET: &str = "Rustify-x86_64.AppImage";
+
+/// Argumento con el que se reabre Rustify tras actualizarse (Linux): espera a que se cierre la anterior.
+#[cfg(target_os = "linux")]
+pub const AFTER_UPDATE: &str = "--tras-actualizar";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
@@ -114,23 +121,39 @@ fn download(info: &Info) -> Result<PathBuf, String> {
     if !url_allowed(&info.url) {
         return Err("Dirección de descarga no permitida".into());
     }
-    let dir = std::env::temp_dir().join("Rustify-update");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(ASSET);
-    let part = dir.join("descarga.part");
+    #[cfg(not(target_os = "linux"))]
+    let (path, part) = {
+        let dir = std::env::temp_dir().join("Rustify-update");
+        let _ = std::fs::create_dir_all(&dir);
+        (dir.join(ASSET), dir.join("descarga.part"))
+    };
+    // En Linux se sustituye el propio AppImage: se descarga a su lado para cambiarlo de golpe
+    #[cfg(target_os = "linux")]
+    let (path, part) = {
+        let path = crate::linux::appimage().ok_or("esta copia no es el AppImage; descarga la versión nueva desde GitHub")?;
+        let part = path.with_extension("descarga");
+        (path, part)
+    };
     let resp = http_get(&info.url)?;
     let mut reader = resp.into_body().into_reader();
     let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
     let n = std::io::copy(&mut reader, &mut file).map_err(|e| e.to_string())?;
     drop(file);
-    // Un instalador real pesa decenas de MB y empieza por «MZ» (ejecutable de Windows).
-    let mut head = [0u8; 2];
-    let ok = std::fs::File::open(&part).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"MZ";
+    // Un instalador real pesa decenas de MB y empieza por «MZ» (ejecutable de Windows) o «\x7fELF» (Linux).
+    const MAGIC: &[u8] = if cfg!(target_os = "linux") { b"\x7fELF" } else { b"MZ" };
+    let mut head = [0u8; MAGIC.len()];
+    let ok = std::fs::File::open(&part).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == MAGIC;
     let min = if std::env::var("RUSTIFY_UPDATE_URL").is_ok() { 1 } else { 5_000_000 };
     if !ok || n < min {
         let _ = std::fs::remove_file(&part);
         return Err("La descarga está incompleta o dañada".into());
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "linux"))]
     let _ = std::fs::remove_file(&path);
     std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
     Ok(path)
@@ -139,7 +162,18 @@ fn download(info: &Info) -> Result<PathBuf, String> {
 /// Lanza el instalador en silencio, desacoplado de Rustify.
 fn launch(path: &PathBuf) -> Result<(), String> {
     let mut c = std::process::Command::new(path);
+    #[cfg(not(target_os = "linux"))]
     c.arg("/S");
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // Como el instalador de Windows: la versión nueva vuelve a probar todo desde cero
+        if let Some(d) = dirs::config_dir().map(|d| d.join("Rustify")) {
+            let _ = std::fs::remove_file(d.join("desactivado.txt"));
+            let _ = std::fs::remove_file(d.join("modo_grafico.txt"));
+        }
+        c.arg(AFTER_UPDATE).process_group(0).stdin(std::process::Stdio::null());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -232,16 +266,16 @@ mod tests {
     fn release_parsing() {
         let rel = json!({"tag_name":"v1.4.0","body":"Novedades","assets":[
             {"name":"otro.zip","browser_download_url":"https://github.com/x/otro.zip"},
-            {"name":"RustifyInstalador.exe","browser_download_url":"https://github.com/Juanfranfp/Rustify/releases/download/v1.4.0/RustifyInstalador.exe"}]});
+            {"name":ASSET,"browser_download_url":"https://github.com/Juanfranfp/Rustify/releases/download/v1.4.0/RustifyInstalador.exe"}]});
         let i = parse_release(&rel, "1.3.0").unwrap().unwrap();
         assert_eq!(i.version, "1.4.0");
         assert!(i.url.ends_with("RustifyInstalador.exe"));
         assert_eq!(parse_release(&rel, "1.4.0").unwrap(), None);
         let sin = json!({"tag_name":"v1.4.0","assets":[]});
         assert!(parse_release(&sin, "1.3.0").is_err());
-        let mala = json!({"tag_name":"v1.4.0","assets":[{"name":"RustifyInstalador.exe","browser_download_url":"https://evil.example/RustifyInstalador.exe"}]});
+        let mala = json!({"tag_name":"v1.4.0","assets":[{"name":ASSET,"browser_download_url":"https://evil.example/RustifyInstalador.exe"}]});
         assert!(parse_release(&mala, "1.3.0").is_err());
-        let http = json!({"tag_name":"v1.4.0","assets":[{"name":"RustifyInstalador.exe","browser_download_url":"http://github.com/RustifyInstalador.exe"}]});
+        let http = json!({"tag_name":"v1.4.0","assets":[{"name":ASSET,"browser_download_url":"http://github.com/RustifyInstalador.exe"}]});
         assert!(parse_release(&http, "1.3.0").is_err());
     }
 }

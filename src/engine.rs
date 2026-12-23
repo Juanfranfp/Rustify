@@ -194,7 +194,11 @@ fn ipc_path() -> String {
     if cfg!(windows) {
         format!(r"\\.\pipe\rustify-mpv-{pid}")
     } else {
-        format!("/tmp/rustify-mpv-{pid}.sock")
+        #[cfg(target_os = "linux")]
+        let dir = crate::linux::runtime_dir();
+        #[cfg(not(target_os = "linux"))]
+        let dir = std::env::temp_dir();
+        dir.join(format!("rustify-mpv-{pid}.sock")).to_string_lossy().into_owned()
     }
 }
 
@@ -221,7 +225,14 @@ fn spawn_mpv(volume: f64, af: &str, loop_one: bool) -> Result<Ipc, String> {
     if loop_one {
         extra.push("--loop-file=inf".to_string());
     }
-    let child = yt::quiet_command(&bin)
+    // Un socket viejo haría creer que mpv ya está listo
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&path);
+    let mut cmd = yt::quiet_command(&bin);
+    // Linux: si Rustify muere, aunque sea con «kill -9», mpv muere también
+    #[cfg(target_os = "linux")]
+    crate::linux::die_with_parent(&mut cmd, libc::SIGKILL);
+    let child = cmd
         .args(extra)
         .args([
             "--idle=yes",
@@ -245,7 +256,7 @@ fn spawn_mpv(volume: f64, af: &str, loop_one: bool) -> Result<Ipc, String> {
             &format!("--input-ipc-server={path}"),
         ])
         .spawn()
-        .map_err(|e| format!("No se pudo arrancar mpv ({e}). Pon mpv.exe junto a Rustify.exe."))?;
+        .map_err(|e| format!("No se pudo arrancar mpv ({e}). {}", yt::missing_hint("mpv")))?;
     #[cfg(windows)]
     tie_to_app(&child);
     MPV_CHILD.get_or_init(|| Mutex::new(None)).lock().unwrap().replace(child);
@@ -253,11 +264,22 @@ fn spawn_mpv(volume: f64, af: &str, loop_one: bool) -> Result<Ipc, String> {
     let t0 = Instant::now();
     loop {
         match connect(&path) {
-            Ok(s) => return Ok(Ipc { reader: BufReader::new(s), next_id: 0, events: vec![] }),
+            Ok(s) => {
+                // Ya conectados, el archivo del socket sobra: así no quedan restos al cerrar
+                #[cfg(unix)]
+                let _ = std::fs::remove_file(&path);
+                return Ok(Ipc { reader: BufReader::new(s), next_id: 0, events: vec![] });
+            }
             Err(_) if t0.elapsed() < Duration::from_secs(8) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => return Err(format!("No se pudo conectar con mpv: {e}")),
         }
     }
+}
+
+/// Orden de carga con el segundo de inicio propio de esa canción. Si se pusiera como opción
+/// global, preparar la siguiente la borraría antes de que mpv abriera la actual.
+fn loadfile(url: &str, flags: &str, start: &str) -> Value {
+    json!({"command": {"name": "loadfile", "url": url, "flags": flags, "options": {"start": start}}})
 }
 
 // ---------- Motor ----------
@@ -276,6 +298,11 @@ fn fade_gain_db(time: f64, dur: f64, fade: f64, has_next: bool) -> f64 {
     let fin = if time < fade { to_amp(time / fade) } else { 0.0 };
     let fout = if has_next && dur - time < fade { to_amp((dur - time) / fade) } else { 0.0 };
     fin.min(fout)
+}
+
+/// Espera tras fallar `fails` + 1 veces seguidas: 30 s, 2 min, 8 min y, desde ahí, 10 min.
+fn ahead_wait(fails: u32) -> Duration {
+    Duration::from_secs((30 * 4u64.pow(fails.min(3))).min(600))
 }
 
 struct Engine {
@@ -325,6 +352,9 @@ struct Engine {
     speed: f64,
     fade: f64,
     last_gain: f64,
+    /// Fallos seguidos al preparar la siguiente canción y cuándo se puede volver a intentar.
+    ahead_fails: u32,
+    ahead_after: Instant,
     /// Nada suena (pausa o sin mpv): se consulta a mpv con menos frecuencia para gastar menos.
     idle: bool,
 }
@@ -347,7 +377,7 @@ impl Engine {
             appended: None, gapless_ok: true,
             last_session: Instant::now(), saved_session: None,
             autoplay: init.autoplay, radio_for: None, waiting_radio: false,
-            sleep_deadline: None, sleep_end_of_track: false, start_paused: false, speed: 1.0, fade: 0.0, last_gain: 0.0, idle: true,
+            sleep_deadline: None, sleep_end_of_track: false, start_paused: false, speed: 1.0, fade: 0.0, last_gain: 0.0, ahead_fails: 0, ahead_after: Instant::now(), idle: true,
         };
         if let Some(se) = init.session {
             // Restaurar la última canción en pausa; al dar a play sigue en ese segundo
@@ -385,6 +415,10 @@ impl Engine {
             let period = Duration::from_millis(if self.idle { 1000 } else { 250 });
             match self.rx.recv_timeout(period) {
                 Ok(Cmd::Quit) => {
+                    // En los tests hay muchos motores en el mismo proceso: solo se cierra este
+                    if cfg!(test) {
+                        break;
+                    }
                     self.save_session(true);
                     kill_mpv();
                     std::process::exit(0);
@@ -549,6 +583,7 @@ impl Engine {
                 if self.radio_for.as_deref() == Some(seed.as_str()) {
                     self.radio_for = None;
                 }
+                self.note_ahead(res.as_ref().err());
                 if let Ok(list) = res {
                     // Sin repetir lo que acaba de sonar
                     let recent: std::collections::HashSet<String> = self
@@ -575,6 +610,7 @@ impl Engine {
             }
             Cmd::Prefetched(id, res) => {
                 self.prefetching.remove(&id);
+                self.note_ahead(res.as_ref().err());
                 if let Ok(r) = res {
                     self.cache.insert(id, (r, Instant::now()));
                 }
@@ -661,8 +697,7 @@ impl Engine {
                 Some(t) => format!("{t:.1}"),
                 None => "none".into(),
             };
-            ipc.set("start", json!(start))?;
-            let r = ipc.request(json!({"command": ["loadfile", url, "replace"]}))?;
+            let r = ipc.request(loadfile(url, "replace", &start))?;
             ipc.set("loop-file", json!(if loop_one { "inf" } else { "no" }))?;
             ipc.set("pause", json!(start_paused))?;
             ipc.set("speed", json!(speed))?;
@@ -681,9 +716,23 @@ impl Engine {
         }
     }
 
+    /// Si preparar la siguiente falla, cada intento espera más: insistir sin pausa hace que
+    /// YouTube bloquee la conexión (HTTP 429).
+    fn note_ahead(&mut self, err: Option<&String>) {
+        match err {
+            None => self.ahead_fails = 0,
+            Some(e) => {
+                let wait = ahead_wait(self.ahead_fails);
+                self.ahead_fails += 1;
+                self.ahead_after = Instant::now() + wait;
+                crate::log::log(&format!("No se pudo preparar la siguiente canción ({e}); nuevo intento en {} s", wait.as_secs()));
+            }
+        }
+    }
+
     /// Mientras suena una canción, resuelve la siguiente en segundo plano.
     fn maybe_prefetch(&mut self) {
-        if !self.awaiting_end {
+        if !self.awaiting_end || (self.ahead_fails > 0 && Instant::now() < self.ahead_after) {
             return;
         }
         if self.autoplay && self.repeat == Repeat::Off && self.queue.is_empty() && self.radio_for.is_none() {
@@ -733,8 +782,7 @@ impl Engine {
             },
         };
         let Some(ipc) = self.ipc.as_mut() else { return };
-        let _ = ipc.set("start", json!("none"));
-        match ipc.request(json!({"command": ["loadfile", url, "append"]})) {
+        match ipc.request(loadfile(&url, "append", "none")) {
             Ok(r) => match r["data"]["playlist_entry_id"].as_i64() {
                 Some(eid) => self.appended = Some((id, eid)),
                 None => {
@@ -965,7 +1013,7 @@ impl Engine {
                             self.play(c, false);
                         }
                     } else if self.respawns > 3 {
-                        self.error = Some("mpv se cierra solo. Reinstala mpv.exe".into());
+                        self.error = Some(format!("mpv se cierra solo. Reinstala {}", if cfg!(windows) { "mpv.exe" } else { "mpv" }));
                     }
                 }
             }
@@ -1119,12 +1167,65 @@ mod tests {
         assert_eq!(fade_gain_db(0.1, 200.0, 0.0, true), 0.0);
     }
 
+    /// Motor de pruebas. mpv y su conexión son únicos por proceso, así que los tests van de uno
+    /// en uno, y al acabar (también si fallan) el motor se cierra: si siguiera vivo, relanzaría
+    /// su mpv y mataría el del test siguiente.
+    struct Rig {
+        tx: Sender<Cmd>,
+        sh: Arc<Mutex<Shared>>,
+        done: Receiver<()>,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Rig {
+        fn new(session: Option<crate::store::Session>, autoplay: bool) -> Self {
+            static TURN: Mutex<()> = Mutex::new(());
+            let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+            // `alive` se destruye con el motor, y eso avisa de que ya ha terminado
+            let (alive, done) = mpsc::channel::<()>();
+            let init = Init { volume: 50.0, repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, session, autoplay };
+            let (tx, sh) = start(init, move || {
+                let _ = &alive;
+            });
+            Self { tx, sh, done, _turn: turn }
+        }
+        fn state(&self) -> Shared {
+            self.sh.lock().unwrap().clone()
+        }
+        /// Espera a que se cumpla algo, en lugar de confiar en una pausa fija.
+        fn wait(&self, secs: u64, what: &str, ok: impl Fn(&Shared) -> bool) -> Shared {
+            let t0 = Instant::now();
+            loop {
+                let s = self.state();
+                if ok(&s) {
+                    return s;
+                }
+                assert!(t0.elapsed() < Duration::from_secs(secs), "{what}: canción {:?}, t={}, error {:?}", s.current.map(|c| c.id), s.time, s.error);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = self.tx.send(Cmd::Quit);
+            let _ = self.done.recv_timeout(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn ahead_backoff() {
+        let w: Vec<u64> = (0..6).map(|n| ahead_wait(n).as_secs()).collect();
+        assert_eq!(w, [30, 120, 480, 600, 600, 600]);
+    }
+
     fn t(id: &str) -> Track {
         Track { id: id.into(), title: id.into(), artist: String::new(), duration: None }
     }
     #[test]
     fn queue_advances_and_ends() {
-        let (tx, sh) = start(Init { volume: 50.0, repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, session: None, autoplay: false }, || {});
+        let rig = Rig::new(None, false);
+        let (tx, sh) = (rig.tx.clone(), rig.sh.clone());
         tx.send(Cmd::PlayList(vec![t("a"), t("b")], 0)).unwrap();
         let mut seen_b = false;
         let mut seen_playing = false;
@@ -1150,12 +1251,12 @@ mod tests {
         let s = sh.lock().unwrap().clone();
         assert!(s.paused, "no pausó");
         assert!((s.volume - 20.0).abs() < 0.1, "volumen {}", s.volume);
-        kill_mpv();
     }
 
     #[test]
     fn fx_repeat_shuffle() {
-        let (tx, sh) = start(Init { volume: 50.0, repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, session: None, autoplay: false }, || {});
+        let rig = Rig::new(None, false);
+        let (tx, sh) = (rig.tx.clone(), rig.sh.clone());
         tx.send(Cmd::PlayList(vec![t("x1"), t("x2"), t("x3"), t("x4")], 0)).unwrap();
         std::thread::sleep(Duration::from_millis(2500));
         // EQ + normalizar en caliente
@@ -1191,12 +1292,12 @@ mod tests {
         let s = sh.lock().unwrap().clone();
         assert_eq!(s.queue.len(), 2);
         assert_eq!(s.queue.last().unwrap().id, cur);
-        kill_mpv();
     }
 
     #[test]
     fn recovers_when_mpv_killed() {
-        let (tx, sh) = start(Init { volume: 50.0, repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, session: None, autoplay: false }, || {});
+        let rig = Rig::new(None, false);
+        let (tx, sh) = (rig.tx.clone(), rig.sh.clone());
         tx.send(Cmd::PlayNow(t("k1"))).unwrap();
         std::thread::sleep(Duration::from_millis(5000));
         let before = sh.lock().unwrap().time;
@@ -1208,13 +1309,13 @@ mod tests {
         assert_eq!(s.current.as_ref().unwrap().id, "k1");
         assert!(s.time >= before - 0.5, "no retomó en el mismo punto: {} vs {}", s.time, before);
         assert!(!s.paused);
-        kill_mpv();
     }
 
     #[test]
     fn restores_session() {
         let se = crate::store::Session { track: t("r1"), time: 20.0, duration: 60.0, queue: vec![t("r2")] };
-        let (tx, sh) = start(Init { volume: 50.0, repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, session: Some(se), autoplay: false }, || {});
+        let rig = Rig::new(Some(se), false);
+        let (tx, sh) = (rig.tx.clone(), rig.sh.clone());
         std::thread::sleep(Duration::from_millis(600));
         let s = sh.lock().unwrap().clone();
         assert_eq!(s.current.as_ref().unwrap().id, "r1");
@@ -1223,12 +1324,29 @@ mod tests {
         std::thread::sleep(Duration::from_millis(3500));
         let s = sh.lock().unwrap().clone();
         assert!(!s.paused && s.time >= 20.0 && s.time < 24.0, "time {}", s.time);
-        kill_mpv();
+    }
+
+    /// Si la siguiente ya está descargada se prepara al instante, y eso no debe hacer
+    /// que la canción restaurada empiece desde cero.
+    #[test]
+    fn resume_with_next_ready() {
+        let dir = crate::store::offline_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let next = dir.join("offline00003.m4a");
+        std::fs::copy(std::env::temp_dir().join("t1.m4a"), &next).unwrap();
+        let se = crate::store::Session { track: t("r3"), time: 20.0, duration: 60.0, queue: vec![t("offline00003")] };
+        let rig = Rig::new(Some(se), false);
+        rig.tx.send(Cmd::TogglePause).unwrap();
+        std::thread::sleep(Duration::from_millis(3000));
+        let s = rig.state();
+        let _ = std::fs::remove_file(next);
+        assert!(!s.paused && s.time >= 20.0 && s.time < 24.0, "time {}", s.time);
     }
 
     #[test]
     fn gapless_prefetch() {
-        let (tx, sh) = start(Init { volume: 50.0, repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, session: None, autoplay: false }, || {});
+        let rig = Rig::new(None, false);
+        let (tx, sh) = (rig.tx.clone(), rig.sh.clone());
         tx.send(Cmd::PlayList(vec![t("g1"), t("g2"), t("g3")], 0)).unwrap();
         let t0 = Instant::now();
         let mut saw_loading_after_first = false;
@@ -1243,12 +1361,12 @@ mod tests {
         }
         assert!(got_g3, "no llegó a la tercera");
         assert!(!saw_loading_after_first, "hubo espera de carga entre canciones (no precargó)");
-        kill_mpv();
     }
 
     #[test]
     fn radio_autoplay() {
-        let (tx, sh) = start(Init { volume: 50.0, repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, session: None, autoplay: true }, || {});
+        let rig = Rig::new(None, true);
+        let (tx, sh) = (rig.tx.clone(), rig.sh.clone());
         tx.send(Cmd::PlayNow(t("s0"))).unwrap();
         let t0 = Instant::now();
         let mut ok = false;
@@ -1263,7 +1381,6 @@ mod tests {
             }
         }
         assert!(ok, "la radio no siguió");
-        kill_mpv();
     }
 
     #[test]
@@ -1271,12 +1388,11 @@ mod tests {
         // Archivo "descargado": debe sonar sin llamar a yt-dlp
         let dir = crate::store::offline_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy("/tmp/t1.m4a", dir.join("offline00001.m4a")).unwrap();
-        let (tx, sh) = start(Init { volume: 50.0, repeat: Repeat::Off, shuffle: false, eq: [0.0; 10], normalize: false, session: None, autoplay: false }, || {});
+        std::fs::copy(std::env::temp_dir().join("t1.m4a"), dir.join("offline00001.m4a")).unwrap();
+        let rig = Rig::new(None, false);
+        let (tx, sh) = (rig.tx.clone(), rig.sh.clone());
         tx.send(Cmd::PlayList(vec![t("offline00001"), t("offline00002")], 0)).unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
-        let s = sh.lock().unwrap().clone();
-        assert!(!s.loading && s.time > 0.3, "no sonó el archivo local: loading={} t={}", s.loading, s.time);
+        assert!(!rig.wait(5, "no sonó el archivo local", |s| s.time > 0.3).loading);
         tx.send(Cmd::SetSpeed(2.0)).unwrap();
         tx.send(Cmd::SleepTimer(Some(0))).unwrap();
         std::thread::sleep(Duration::from_millis(500));
@@ -1289,6 +1405,5 @@ mod tests {
         assert!(s.paused, "no se pausó al acabar la canción");
         assert!(s.sleep_left.is_none());
         let _ = std::fs::remove_file(dir.join("offline00001.m4a"));
-        kill_mpv();
     }
 }

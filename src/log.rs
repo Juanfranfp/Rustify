@@ -111,6 +111,8 @@ pub fn last_open_step() -> Option<String> {
 /// Informe listo para pegar: versión, sistema y las últimas líneas del registro.
 pub fn report(version: &str) -> String {
     let mut out = format!("Rustify {version} · {} {}\n", std::env::consts::OS, std::env::consts::ARCH);
+    #[cfg(target_os = "linux")]
+    out.push_str(&format!("Sistema: {}\n", crate::linux::describe()));
     if let Some(dir) = dirs::config_dir().map(|d| d.join("Rustify")) {
         for (f, label) in [("modo_grafico.txt", "Modo gráfico"), ("desactivado.txt", "Pasos desactivados")] {
             if let Ok(t) = std::fs::read_to_string(dir.join(f)) {

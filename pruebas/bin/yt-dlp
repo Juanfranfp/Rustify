@@ -1,0 +1,20 @@
+#!/bin/bash
+# yt-dlp falso para los tests: responde con audio local, sin tocar internet.
+# FALLA=<prefijo> hace que las canciones cuyo id empiece así den un error 429.
+[ -n "$REGISTRO" ] && echo "$*" >> "$REGISTRO"
+url="${*: -1}"
+case "$*" in
+  *-U*) ;;
+  *list=RD*) echo '{"entries":[{"id":"s0","title":"s0"},{"id":"m1","title":"m1","duration":8},{"id":"m2","title":"m2","duration":2000},{"id":"m3","title":"m3","duration":8}]}' ;;
+  *flat-playlist*) echo '{"entries":[{"id":"r0000000001","title":"Canción de prueba","channel":"Artista Ñandú","duration":60},{"id":"b-000000002","title":"Segunda 日本語 한국어","channel":"Otro","duration":8}]}' ;;
+  *)
+    id="${url##*v=}"
+    if [ -n "$FALLA" ] && [[ "$id" == "$FALLA"* ]]; then
+      echo "ERROR: HTTP Error 429: Too Many Requests" >&2
+      exit 1
+    fi
+    f=t1.m4a
+    case "$id" in r* | k*) f=t60.m4a ;; esac
+    echo "{\"url\":\"$TMPDIR/$f\",\"http_headers\":{\"User-Agent\":\"prueba\"}}"
+    ;;
+esac

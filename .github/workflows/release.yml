@@ -97,3 +97,40 @@ jobs:
         with:
           name: RustifyInstalador
           path: inst/RustifyInstalador.exe
+
+  # Va aparte y después: si falla, el instalador de Windows ya está publicado.
+  linux:
+    needs: release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Herramientas
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mpv squashfs-tools unzip
+          pip install --break-system-packages ziglang cargo-zigbuild
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilar Rustify para Linux (glibc 2.31 o posterior)
+        run: cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
+
+      - name: Montar el AppImage
+        run: linux/empaquetar.sh target/x86_64-unknown-linux-gnu/release/rustify salida
+
+      - name: Adjuntar a la release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" salida/Rustify-x86_64.AppImage --clobber
+
+      - name: Guardar el AppImage (ejecución manual)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rustify-Linux
+          path: salida/Rustify-x86_64.AppImage

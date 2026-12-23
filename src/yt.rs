@@ -22,6 +22,13 @@ impl Track {
 /// Busca un ejecutable primero junto al .exe de la app y luego en el PATH.
 pub fn find_bin(name: &str) -> PathBuf {
     let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    // Linux: la copia de yt-dlp que Rustify mantiene al día
+    #[cfg(target_os = "linux")]
+    if name == "yt-dlp" {
+        if let Some(p) = crate::linux::own_ytdlp().filter(|p| p.exists()) {
+            return p;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let p = dir.join(&file);
@@ -31,6 +38,29 @@ pub fn find_bin(name: &str) -> PathBuf {
         }
     }
     PathBuf::from(file)
+}
+
+/// Qué hacer si falta un programa del que depende Rustify.
+pub fn missing_hint(name: &str) -> String {
+    if cfg!(windows) {
+        format!("Pon {name}.exe junto a Rustify.exe.")
+    } else {
+        format!("Instala {name} o usa el AppImage de Rustify, que ya lo trae.")
+    }
+}
+
+/// yt-dlp listo para usar. En Linux, con el Deno que trae Rustify: YouTube lo exige cada vez más.
+fn ytdlp_command() -> Command {
+    #[allow(unused_mut)]
+    let mut c = quiet_command(&find_bin("yt-dlp"));
+    #[cfg(target_os = "linux")]
+    {
+        let deno = find_bin("deno");
+        if deno.is_absolute() {
+            c.arg("--js-runtimes").arg(format!("deno:{}", deno.display()));
+        }
+    }
+    c
 }
 
 /// Crea un Command que en Windows no abre ventana de consola.
@@ -47,11 +77,10 @@ pub fn quiet_command(bin: &PathBuf) -> Command {
 }
 
 fn run_ytdlp(args: &[&str]) -> Result<Value, String> {
-    let bin = find_bin("yt-dlp");
-    let out = quiet_command(&bin)
+    let out = ytdlp_command()
         .args(args)
         .output()
-        .map_err(|e| format!("No se pudo ejecutar yt-dlp ({e}). Pon yt-dlp.exe junto a Rustify.exe."))?;
+        .map_err(|e| format!("No se pudo ejecutar yt-dlp ({e}). {}", missing_hint("yt-dlp")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let last = err.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("error desconocido");
@@ -182,8 +211,7 @@ pub fn download(track: &Track, dir: &std::path::Path) -> Result<std::path::PathB
     let _ = std::fs::create_dir_all(dir);
     let out = dir.join(format!("{}.%(ext)s", track.id));
     let out_s = out.to_string_lossy().to_string();
-    let bin = find_bin("yt-dlp");
-    let r = quiet_command(&bin)
+    let r = ytdlp_command()
         .args(["-f", "bestaudio[ext=m4a]/bestaudio/best", "--no-playlist", "--no-warnings", "--no-part", "-o", &out_s, &track.url()])
         .output()
         .map_err(|e| format!("No se pudo ejecutar yt-dlp ({e})"))?;

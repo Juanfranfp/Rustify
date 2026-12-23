@@ -1,5 +1,6 @@
 //! Integraciones en segundo plano (funcionan aunque la ventana esté oculta):
 //! - Controles multimedia de Windows (SMTC): cuadro de volumen, pantalla de bloqueo, teclas multimedia.
+//!   En Linux, lo mismo con MPRIS (ver linux.rs).
 //! - Estado de Discord: "Escuchando canción – artista".
 
 use crate::engine::{Cmd, Shared};
@@ -20,10 +21,18 @@ pub fn start(
     tx: Sender<Cmd>,
     discord_id: Arc<Mutex<String>>,
     #[allow(unused_variables)] hwnd: Option<usize>,
+    #[allow(unused_variables)] ctx: &eframe::egui::Context,
+    #[allow(unused_variables)] media: bool,
 ) -> bool {
     #[cfg(windows)]
     let smtc = hwnd.and_then(|h| smtc::Smtc::new(h, tx.clone()));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let smtc = if media { crate::linux::Mpris::new(shared.clone(), tx.clone()) } else { None };
+    #[cfg(target_os = "linux")]
+    if let Some(m) = &smtc {
+        m.set_window(hwnd, ctx.clone());
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     let smtc: Option<()> = None;
     let smtc_ok = smtc.is_some();
     let _ = &tx;
@@ -40,11 +49,11 @@ pub fn start(
                     Ok(s) => s.clone(),
                     Err(_) => return,
                 };
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 if let Some(s) = smtc.as_mut() {
                     s.update(&st);
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let _ = &mut smtc;
                 let id = discord_id.lock().map(|s| s.trim().to_string()).unwrap_or_default();
                 discord.update(&id, &st);

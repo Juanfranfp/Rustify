@@ -3,6 +3,8 @@
 
 mod engine;
 mod integrations;
+#[cfg(target_os = "linux")]
+mod linux;
 mod log;
 mod lyrics;
 mod spotify;
@@ -105,12 +107,21 @@ struct App {
     hwnd: Option<usize>,
     #[cfg(windows)]
     tray: Option<tray_icon::TrayIcon>,
+    #[cfg(target_os = "linux")]
+    tray: Option<linux::Tray>,
     #[cfg(windows)]
     _hotkeys: Option<global_hotkey::GlobalHotKeyManager>,
 }
 
 /// Modos gráficos, del mejor al más compatible.
-const MODES: [&str; 4] = ["dx12", "vulkan", "gl", "compat"];
+#[cfg(not(target_os = "linux"))]
+const MODES: &[&str] = &["dx12", "vulkan", "gl", "compat"];
+/// En Linux, OpenGL primero: sin driver Vulkan, Mesa ofrece uno que dibuja con la CPU.
+#[cfg(target_os = "linux")]
+const MODES: &[&str] = &["gl", "vulkan", "compat"];
+
+/// Nombre del paso de arranque de los controles multimedia (se guarda en el registro).
+const MEDIA_STEP: &str = if cfg!(windows) { "controles de Windows" } else { "controles multimedia" };
 
 fn mode_file() -> Option<std::path::PathBuf> {
     Some(dirs::config_dir()?.join("Rustify").join("modo_grafico.txt"))
@@ -145,7 +156,10 @@ fn set_autostart(on: bool) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+use linux::{hide_window, set_autostart};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn set_autostart(_on: bool) {}
 
 fn main() {
@@ -156,7 +170,7 @@ fn main() {
         unsafe { std::env::set_var("RUSTIFY_OCULTO", "1") };
     }
     if args.iter().any(|a| a == "--ui") {
-        let mode = std::env::var("RUSTIFY_MODE").unwrap_or_else(|_| "dx12".into());
+        let mode = std::env::var("RUSTIFY_MODE").unwrap_or_else(|_| MODES[0].into());
         let code = match run_ui(&mode) {
             Ok(()) => 0,
             Err(_) => 3,
@@ -209,7 +223,12 @@ fn single_instance() -> bool {
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn single_instance() -> bool {
+    linux::single_instance(std::env::args().any(|a| a == updater::AFTER_UPDATE))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn single_instance() -> bool {
     true
 }
@@ -223,7 +242,7 @@ fn launcher() {
     if let Some(m) = saved.filter(|m| MODES.contains(&m.as_str())) {
         order.push(m);
     }
-    for m in MODES {
+    for &m in MODES {
         if !order.iter().any(|x| x == m) {
             order.push(m.to_string());
         }
@@ -248,6 +267,11 @@ fn launcher() {
             cmd.env_remove("WGPU_BACKEND");
         } else {
             cmd.env("WGPU_BACKEND", backend);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux::prefer_x11(&mut cmd);
+            linux::die_with_parent(&mut cmd, libc::SIGTERM);
         }
         let status = cmd.status();
         let ready = ready_file().is_some_and(|r| r.exists());
@@ -282,11 +306,17 @@ fn run_ui(mode: &str) -> eframe::Result {
     if std::env::var("RUSTIFY_OCULTO").is_ok() {
         HIDE_AT_START.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    #[allow(unused_mut)]
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Rustify")
+        .with_inner_size([1280.0, 780.0])
+        .with_min_inner_size([900.0, 560.0]);
+    #[cfg(target_os = "linux")]
+    {
+        viewport = viewport.with_app_id("rustify"); // une la ventana con su icono del menú
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Rustify")
-            .with_inner_size([1280.0, 780.0])
-            .with_min_inner_size([900.0, 560.0]),
+        viewport,
         renderer: if mode == "compat" { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
     };
@@ -381,21 +411,21 @@ impl App {
             mini: false,
             discord_id: Arc::new(Mutex::new(String::new())),
             hwnd: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             tray: None,
             #[cfg(windows)]
             _hotkeys: None,
         };
         app.hwnd = window_hwnd(cc);
         *app.discord_id.lock().unwrap() = app.data.discord_client_id.clone();
-        let use_smtc = enabled("controles de Windows");
+        let use_smtc = enabled(MEDIA_STEP);
         if use_smtc {
-            log::step("controles de Windows");
+            log::step(MEDIA_STEP);
         }
-        let smtc_ok = integrations::start(app.shared.clone(), app.tx.clone(), app.discord_id.clone(), if use_smtc { app.hwnd } else { None });
+        let smtc_ok = integrations::start(app.shared.clone(), app.tx.clone(), app.discord_id.clone(), if use_smtc { app.hwnd } else { None }, &cc.egui_ctx, use_smtc);
         if use_smtc {
-            log::ok("controles de Windows");
-            log::log(&format!("Controles de Windows: {}", if smtc_ok { "activos" } else { "no disponibles" }));
+            log::ok(MEDIA_STEP);
+            log::log(&format!("{}: {}", if cfg!(windows) { "Controles de Windows" } else { "Controles multimedia" }, if smtc_ok { "activos" } else { "no disponibles" }));
         }
         // Si los controles de Windows funcionan, ellos reciben las teclas multimedia
         if !smtc_ok && enabled("teclas multimedia") {
@@ -408,7 +438,17 @@ impl App {
             log::step("bandeja");
             #[cfg(windows)]
             app.setup_tray(&cc.egui_ctx);
+            #[cfg(target_os = "linux")]
+            {
+                let at_login = HIDE_AT_START.load(std::sync::atomic::Ordering::Relaxed);
+                app.tray = linux::start_tray(app.tx.clone(), app.hwnd, cc.egui_ctx.clone(), tray_rgba(), at_login);
+            }
             log::ok("bandeja");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux::listen_show_requests(app.hwnd, cc.egui_ctx.clone());
+            linux::refresh_shortcuts(app.data.autostart);
         }
         update_ytdlp_in_background();
         log::log("Arranque completo");
@@ -465,6 +505,12 @@ impl App {
             }
         }));
         self.tray = Some(tray);
+    }
+
+    /// ¿Hay bandeja desde la que volver a sacar la ventana? (En Wayland puro no se puede esconder.)
+    #[cfg(any(windows, target_os = "linux"))]
+    fn can_hide(&self) -> bool {
+        self.tray.is_some() && (cfg!(windows) || self.hwnd.is_some())
     }
 
     fn set_mini(&mut self, ctx: &egui::Context, on: bool) {
@@ -2229,9 +2275,20 @@ impl App {
                     self.persist();
                 }
                 ui.label(egui::RichText::new("Para salir del todo: clic derecho en el icono de la bandeja → Salir.").small().color(TEXT_FAINT));
-                if ui.checkbox(&mut self.data.autostart, "Iniciar Rustify con Windows (abre directo en la bandeja)").changed() {
+                let label = if cfg!(windows) { "Iniciar Rustify con Windows (abre directo en la bandeja)" } else { "Iniciar Rustify al iniciar sesión (abre directo en la bandeja)" };
+                if ui.checkbox(&mut self.data.autostart, label).changed() {
                     set_autostart(self.data.autostart);
                     self.persist();
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if self.tray.is_none() {
+                        ui.label(egui::RichText::new("Tu escritorio no muestra bandeja: al cerrar la ventana, Rustify se cierra. En GNOME hace falta la extensión AppIndicator.").small().color(TEXT_FAINT));
+                    }
+                    let mut menu = linux::in_menu();
+                    if ui.checkbox(&mut menu, "Mostrar Rustify en el menú de aplicaciones").changed() {
+                        linux::set_in_menu(menu);
+                    }
                 }
                 ui.add_space(14.0);
                 ui.label(egui::RichText::new("Reproducción").font(bold(16.0)).color(TEXT));
@@ -2507,6 +2564,10 @@ fn window_hwnd(cc: &eframe::CreationContext<'_>) -> Option<usize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match cc.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get() as usize),
+        #[cfg(target_os = "linux")]
+        RawWindowHandle::Xlib(h) => Some(h.window as usize),
+        #[cfg(target_os = "linux")]
+        RawWindowHandle::Xcb(h) => Some(h.window.get() as usize),
         _ => None,
     }
 }
@@ -2553,7 +2614,7 @@ fn hide_window(hwnd: Option<usize>) {
 }
 
 /// Icono de la bandeja: círculo rosa con un triángulo de play.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn tray_rgba() -> Vec<u8> {
     let mut v = vec![0u8; 32 * 32 * 4];
     for y in 0..32 {
@@ -2572,11 +2633,22 @@ fn tray_rgba() -> Vec<u8> {
 
 /// Actualiza yt-dlp.exe (si está junto a Rustify) al abrir la app, sin ventanas.
 fn update_ytdlp_in_background() {
-    let bin = yt::find_bin("yt-dlp");
+    #[allow(unused_mut)]
+    let mut bin = yt::find_bin("yt-dlp");
     if !bin.is_absolute() {
         return; // instalado con Scoop/pip: que lo actualice su gestor
     }
     std::thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        {
+            let bundled = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("yt-dlp"))).filter(|p| p.exists());
+            if let Some(b) = bundled {
+                match linux::install_own_ytdlp(&b) {
+                    Ok(p) => bin = p,
+                    Err(e) => return log::log(&format!("yt-dlp no se podrá actualizar solo: {e}")),
+                }
+            }
+        }
         let _ = yt::quiet_command(&bin).arg("-U").output();
     });
 }
@@ -2692,8 +2764,8 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.frames += 1;
         // Arranque con Windows: tras dibujar el primer cuadro, la ventana se esconde en la bandeja.
-        #[cfg(windows)]
-        if self.frames >= 3 && self.tray.is_some() && HIDE_AT_START.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.frames >= 3 && self.can_hide() && HIDE_AT_START.swap(false, std::sync::atomic::Ordering::Relaxed) {
             hide_window(self.hwnd);
         }
         if self.frames == 1 {
@@ -2797,10 +2869,16 @@ impl eframe::App for App {
         }
 
         // Cerrar con la X: esconder en la bandeja y seguir sonando
-        #[cfg(windows)]
-        if ctx.input(|i| i.viewport().close_requested()) && self.data.close_to_tray && self.tray.is_some() {
+        #[cfg(any(windows, target_os = "linux"))]
+        if ctx.input(|i| i.viewport().close_requested()) && self.data.close_to_tray && self.can_hide() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             hide_window(self.hwnd);
+        }
+
+        // En la bandeja no se dibuja nada: solo cuenta escuchas, descargas y atajos
+        #[cfg(target_os = "linux")]
+        if linux::hidden() {
+            return;
         }
 
         let screen = ui.max_rect();
