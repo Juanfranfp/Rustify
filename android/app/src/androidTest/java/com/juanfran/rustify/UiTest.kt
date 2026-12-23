@@ -42,7 +42,8 @@ class UiTest {
         Graph.library.addPlaylist("Para el coche", (1..6).map { t(it, 60.0) })
         d.wakeUp()
         d.pressHome()
-        ctx.startActivity(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        // Sin animación: Android 5 da a las pruebas la posición de la ventana a mitad de abrirse.
+        ctx.startActivity(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
 
         find("YouTube Music"); shot("1-buscar")
         find("Biblioteca").click(); find("Para el coche"); shot("2-biblioteca")
@@ -60,7 +61,7 @@ class UiTest {
         SystemClock.sleep(15_000)
         d.wakeUp(); d.executeShellCommand("wm dismiss-keyguard"); d.pressMenu()
         d.openNotification(); shot("5-notificacion"); d.pressBack()
-        ctx.startActivity(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        ctx.startActivity(ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         val after = secs()
         assertTrue("se paró en segundo plano: $before -> $after", after - before >= 14)
 

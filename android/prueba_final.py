@@ -90,7 +90,8 @@ def wait(what, f, timeout=20):
 def locked_old():
     """El emulador de Android 5 deja de contestar por adb con la pantalla apagada: se apunta desde dentro."""
     with open("vigila.sh", "w") as f:
-        f.write("""L=/data/local/tmp/vigila.txt
+        f.write("""trap "" HUP
+L=/data/local/tmp/vigila.txt
 input keyevent 3; sleep 1; input keyevent 223
 i=0
 while [ $i -lt 16 ]; do
@@ -103,7 +104,9 @@ input keyevent 224; input keyevent 82
 echo FIN >> $L
 """)
     adb("push", "vigila.sh", "/data/local/tmp/vigila.sh", check=True)
-    sh("rm -f /data/local/tmp/vigila.txt; nohup sh /data/local/tmp/vigila.sh >/dev/null 2>&1 </dev/null &")
+    sh("rm -f /data/local/tmp/vigila.txt")
+    # Android 5 no trae nohup: la conexión queda abierta y el guion ignora que se corte.
+    subprocess.Popen(["adb", "shell", "sh /data/local/tmp/vigila.sh"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(110)
     x = ""
     for _ in range(4):
