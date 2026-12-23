@@ -13,7 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** Servicio y reproductor reales, en el APK que se entrega (reducido por R8), sin tocar YouTube. */
+/** Servicio y reproductor reales, sin tocar YouTube. El APK final lo prueba prueba_final.py. */
 @RunWith(AndroidJUnit4::class)
 class PlaybackTest {
     private val ctx get() = inst.targetContext

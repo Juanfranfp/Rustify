@@ -20,15 +20,11 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // Se prueba la misma variante que se entrega (reducida por R8), no la de depuración.
-    testBuildType = "release"
-
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            testProguardFiles("proguard-tests.pro")
             // -PsinFirmar: APK sin firmar, para firmarlo fuera con la clave de Juanfran.
             signingConfig = if (project.hasProperty("sinFirmar")) null else signingConfigs.getByName("debug")
         }

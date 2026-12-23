@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Prueba el APK final (reducido por R8, sin ganchos de prueba) desde fuera, como lo ve el sistema.
+
+Mete por adb una playlist con audio ya descargado, así que no necesita YouTube. Requiere un emulador con root.
+"""
+import json, os, re, subprocess, sys, time
+
+P = "com.juanfran.rustify"
+OUT = "capturas/final"
+
+
+def adb(*a, check=False):
+    r = subprocess.run(["adb", *a], capture_output=True, text=True, errors="replace", timeout=90)
+    if check and r.returncode:
+        raise SystemExit(f"adb {a}: {r.stdout}{r.stderr}")
+    return r.stdout
+
+
+def sh(c):
+    return adb("shell", c)
+
+
+def shot(name):
+    with open(f"{OUT}/{name}.png", "wb") as f:
+        f.write(subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout)
+
+
+def tap(text, timeout=25):
+    """Pulsa lo que tenga ese texto o descripción."""
+    end = time.time() + timeout
+    while time.time() < end:
+        sh("uiautomator dump /sdcard/v.xml")
+        x = sh("cat /sdcard/v.xml")
+        m = re.search(r'(?:text|content-desc)="%s"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % re.escape(text), x)
+        if m:
+            a, b, c, d = map(int, m.groups())
+            sh(f"input tap {(a + c) // 2} {(b + d) // 2}")
+            return
+        time.sleep(0.5)
+    shot("fallo")
+    raise AssertionError(f"no aparece «{text}»")
+
+
+def playing():
+    """(suena, posición en segundos ahora mismo, título) según Android, no según la app."""
+    s = sh("dumpsys media_session")
+    i = s.find("package=" + P)
+    if i < 0:
+        return False, 0, ""
+    s = s[i:]
+    m = re.search(r"state=PlaybackState \{state=(?:\w+\()?(\d+)\)?, position=(\d+).*?speed=([\d.]+), updated=(\d+)", s)
+    title = re.search(r"description=([^\n]*?), ", s)
+    if not m:
+        return False, 0, ""
+    on = m.group(1) == "3"
+    up = float(sh("cat /proc/uptime").split()[0]) * 1000  # incluye el tiempo dormido, como elapsedRealtime
+    pos = int(m.group(2)) + ((up - int(m.group(4))) * float(m.group(3)) if on else 0)
+    return on, pos / 1000, title.group(1) if title else ""
+
+
+def wait(what, f, timeout=20):
+    end = time.time() + timeout
+    while time.time() < end:
+        if f():
+            print("  bien:", what, flush=True)
+            return
+        time.sleep(0.4)
+    shot("fallo")
+    raise AssertionError(f"no ocurrió: {what} {playing()}")
+
+
+def main(apk):
+    os.makedirs(OUT, exist_ok=True)
+    adb("root"); time.sleep(3); adb("wait-for-device")
+    adb("install", "-r", apk, check=True)
+    adb("logcat", "-c")
+
+    # Primer arranque, vacío: crea sus carpetas.
+    sh(f"monkey -p {P} -c android.intent.category.LAUNCHER 1")
+    tap("Biblioteca")
+    shot("1-vacia")
+    sh(f"am force-stop {P}")
+
+    tracks = [{"id": f"demo{i:07d}", "title": f"Prueba {i}", "artist": f"Artista {i}", "duration": 60.0} for i in range(1, 4)]
+    with open("library.json", "w") as f:
+        json.dump({"playlists": [{"name": "Coche", "tracks": tracks}], "downloads": tracks}, f)
+    d = f"/data/data/{P}/files"
+    adb("push", "library.json", f"{d}/library.json", check=True)
+    for t in tracks:
+        adb("push", "app/src/androidTest/assets/demo.m4a", f"{d}/offline/{t['id']}.m4a", check=True)
+    uid = sh(f"stat -c %u /data/data/{P}").strip()
+    if not uid.isdigit():  # Android 5 no trae stat
+        uid = str(10000 + int(re.search(r"u0_a(\d+)", sh(f"ls -ld /data/data/{P} || ls -l /data/data")).group(1)))
+    sh(f"chown -R {uid}:{uid} {d} ; chown {uid}:{uid} {d}/library.json {d}/offline/*; restorecon -R {d}")
+
+    sh(f"monkey -p {P} -c android.intent.category.LAUNCHER 1")
+    tap("Biblioteca"); tap("Coche"); tap("Reproducir")
+    wait("suena", lambda: playing()[0] and playing()[1] > 1)
+    shot("2-sonando")
+
+    sh("input keyevent 3"); time.sleep(1); sh("input keyevent 223")
+    a = playing()[1]
+    time.sleep(20)
+    on, b, _ = playing()
+    assert on and b - a > 17, f"se paró con la pantalla apagada: {a} -> {b}"
+    print(f"  bien: 20 s con la pantalla apagada, {a:.0f} s -> {b:.0f} s")
+
+    wait("pasa sola a la segunda con la pantalla apagada", lambda: "Prueba 2" in playing()[2] and playing()[0], 60)
+    sh("input keyevent 85"); wait("pausa desde los auriculares", lambda: not playing()[0])
+    sh("input keyevent 85"); wait("sigue desde los auriculares", lambda: playing()[0])
+    sh("input keyevent 87"); wait("siguiente desde los auriculares", lambda: "Prueba 3" in playing()[2])
+    sh("input keyevent 85"); wait("pausa", lambda: not playing()[0])
+
+    print("== memoria =="); print("\n".join(l for l in sh(f"dumpsys meminfo {P}").splitlines() if "TOTAL" in l)[:300])
+
+    # Matar la app y volver: la cola sigue ahí.
+    sh("input keyevent 224"); sh("wm dismiss-keyguard"); sh("input keyevent 82")
+    sh(f"am force-stop {P}")
+    sh(f"monkey -p {P} -c android.intent.category.LAUNCHER 1")
+    tap("Reproducir")
+    wait("tras cerrarla del todo retoma la misma canción", lambda: playing()[0] and "Prueba 3" in playing()[2])
+    shot("3-retomada")
+
+    # Sin YouTube accesible aquí: basta con que la búsqueda falle o responda sin cerrar la app.
+    tap("Buscar"); time.sleep(1)
+    tap("Canción, artista o enlace"); sh("input text queen"); sh("input keyevent 66"); time.sleep(12)
+    shot("4-busqueda")
+    assert sh(f"ps | grep {P}") or sh(f"ps -A | grep {P}"), "la app se ha cerrado"
+
+
+try:
+    main(sys.argv[1])
+    print("FINAL OK")
+except Exception as e:
+    print("FINAL FALLA:", type(e).__name__, e)
+    raise SystemExit(1)
+finally:
+    log = adb("logcat", "-d")
+    print("\n".join(l for l in log.splitlines() if "FATAL" in l or "AndroidRuntime: " in l or "E/AndroidRuntime" in l)[-6000:])
