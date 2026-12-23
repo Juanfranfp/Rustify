@@ -17,13 +17,14 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class UiTest {
     private val d = UiDevice.getInstance(inst)
-    private val shots = File(inst.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
+    private val shots = File(if (android.os.Build.VERSION.SDK_INT < 23) inst.targetContext.filesDir else inst.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
 
     private fun shot(name: String) { SystemClock.sleep(700); d.takeScreenshot(File(shots, "$name.png")) }
     private fun fallo() {
         val main = android.os.Looper.getMainLooper().thread.stackTrace.take(25).joinToString("\n  ")
         val tree = java.io.ByteArrayOutputStream().also { o -> runCatching { d.dumpWindowHierarchy(o) }.onFailure { o.write("$it".toByteArray()) } }
         println("HILO PRINCIPAL:\n  $main\nPANTALLA: ${Regex("(?:text|content-desc)=\"([^\"]+)\"").findAll(tree.toString()).map { it.groupValues[1] }.toList()} (${tree.size()} bytes)")
+        println("VENTANAS: " + inst.uiAutomation.windows.map { it.toString().take(200) })
         shot("fallo")
     }
     private fun find(text: String) = d.wait(Until.findObject(By.text(text)), 10_000).also { if (it == null) fallo(); assertNotNull("no aparece «$text»", it) }

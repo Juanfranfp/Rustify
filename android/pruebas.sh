@@ -22,7 +22,7 @@ hilos() {
 }
 [ $mal = 1 ] && { echo "== hilos =="; hilos; adb shell 'rm -f /data/anr/*'; }
 rm -rf capturas && mkdir -p capturas && adb pull /sdcard/Android/data/$P/files/shots capturas/interna >/dev/null 2>&1
-[ -d capturas/interna ] || adb pull /data/media/0/Android/data/$P/files/shots capturas/interna  # Android 5 como root
+[ -d capturas/interna ] || adb pull /data/data/$P/files/shots capturas/interna  # Android 5 como root
 adb uninstall $P.test >/dev/null; adb uninstall $P >/dev/null
 
 echo "== 2. El APK final, desde fuera =="

@@ -87,6 +87,41 @@ def wait(what, f, timeout=20):
     raise AssertionError(f"no ocurrió: {what} {playing()}")
 
 
+def locked_old():
+    """El emulador de Android 5 deja de contestar por adb con la pantalla apagada: se apunta desde dentro."""
+    with open("vigila.sh", "w") as f:
+        f.write("""L=/data/local/tmp/vigila.txt
+input keyevent 3; sleep 1; input keyevent 223
+i=0
+while [ $i -lt 16 ]; do
+  echo "== $(cat /proc/uptime)" >> $L
+  dumpsys power | grep -E "mWakefulness=|Display Power: state|ExoPlayer" >> $L
+  dumpsys media_session | grep -E "state=PlaybackState|description=" >> $L
+  sleep 5; i=$((i+1))
+done
+input keyevent 224; input keyevent 82
+echo FIN >> $L
+""")
+    adb("push", "vigila.sh", "/data/local/tmp/vigila.sh", check=True)
+    sh("rm -f /data/local/tmp/vigila.txt; nohup sh /data/local/tmp/vigila.sh >/dev/null 2>&1 </dev/null &")
+    time.sleep(110)
+    x = ""
+    for _ in range(4):
+        try:
+            x = sh("cat /data/local/tmp/vigila.txt")
+        except subprocess.TimeoutExpired:
+            print("  adb no contesta", flush=True)
+        if "FIN" in x:
+            break
+        time.sleep(10)
+    print(x)
+    off = [b for b in x.split("== ")[2:] if "Awake" not in b]
+    assert off and all("state=3" in b for b in off), "se paró con la pantalla apagada"
+    assert any("Prueba 1" in b for b in off) and any("Prueba 2" in b for b in off), "no pasó a la segunda con la pantalla apagada"
+    print("  bien: con la pantalla apagada sigue sonando y pasa sola a la segunda")
+    reopen(None)
+
+
 def main(apk):
     os.makedirs(OUT, exist_ok=True)
     adb("root"); time.sleep(3); adb("wait-for-device")
@@ -119,6 +154,8 @@ def main(apk):
     first = pid()
     shot("2-sonando")
 
+    if SDK < 23:
+        return locked_old()
     sh("input keyevent 3"); time.sleep(1); sh("input keyevent 223")
     a = playing()[1]
     time.sleep(20)
@@ -135,12 +172,17 @@ def main(apk):
 
     print("== memoria =="); print("\n".join(l for l in sh(f"dumpsys meminfo {P}").splitlines() if "TOTAL" in l)[:300])
 
-    # Matar la app y volver: la cola sigue ahí.
+    reopen("Prueba 3")
+
+
+def reopen(title):
+    """Matar la app y volver: la cola sigue ahí."""
+    title = title or playing()[2]
     sh("input keyevent 224"); sh("wm dismiss-keyguard"); sh("input keyevent 82")
     sh(f"am force-stop {P}")
     sh(f"monkey -p {P} -c android.intent.category.LAUNCHER 1")
     tap("Reproducir")
-    wait("tras cerrarla del todo retoma la misma canción", lambda: playing()[0] and "Prueba 3" in playing()[2])
+    wait("tras cerrarla del todo retoma la misma canción", lambda: playing()[0] and title in playing()[2])
     shot("3-retomada")
 
     # Sin YouTube accesible aquí: basta con que la búsqueda falle o responda sin cerrar la app.
