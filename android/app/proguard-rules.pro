@@ -12,3 +12,11 @@
 -dontwarn java.beans.**
 -dontwarn com.google.re2j.**
 -dontwarn org.jspecify.annotations.**
+
+# Las pruebas se ejecutan contra este mismo APK y comparten estas clases con él. Se conservan
+# para probar exactamente lo que se entrega (cuesta alrededor de 1 MB).
+-keep class com.juanfran.rustify.** { *; }
+-keep class androidx.tracing.** { *; }
+-keep class kotlin.** { *; }
+-keep class androidx.concurrent.futures.** { *; }
+-keep class com.google.common.util.concurrent.** { *; }

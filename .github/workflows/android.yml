@@ -34,6 +34,10 @@ jobs:
           bt=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           $bt/aapt2 dump badging $f | grep -E "^package|[sS]dkVersion|native-code|supports-screens|uses-permission"
           $bt/zipalign -c -P 16 -v 4 $f | tail -1
+          sha256sum $f
+      - name: APK en el registro (para firmarlo fuera, sin subir la clave a GitHub)
+        run: |
+          echo APK-BEGIN; base64 -w 8000 app/build/outputs/apk/release/app-release-unsigned.apk; echo APK-END
       - uses: actions/upload-artifact@v4
         with:
           name: Rustify-Android-sin-firmar
