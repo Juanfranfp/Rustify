@@ -28,6 +28,8 @@ def shot(name):
 def media(key):
     """Lo mismo que envían unos auriculares."""
     if SDK == 28:  # aquí `media dispatch` no dice quién llama y eso cierra Media3; unos auriculares sí lo dicen
+        # Con la pantalla apagada, las teclas simuladas de Android 9 no llegan a nadie.
+        sh("input keyevent 224"); sh("input keyevent 82")
         sh("input keyevent " + {"play-pause": "85", "next": "87"}[key])
     else:
         sh(f"{'cmd media_session' if SDK >= 29 else 'media'} dispatch {key}")
@@ -42,7 +44,7 @@ def tap(text, timeout=25):
     """Pulsa lo que tenga ese texto o descripción."""
     end = time.time() + timeout
     while time.time() < end:
-        sh("uiautomator dump /sdcard/v.xml")
+        out = sh("rm -f /sdcard/v.xml; uiautomator dump /sdcard/v.xml 2>&1")
         x = sh("cat /sdcard/v.xml")
         m = re.search(r'(?:text|content-desc)="%s"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"' % re.escape(text), x)
         if m:
@@ -51,7 +53,9 @@ def tap(text, timeout=25):
             return
         time.sleep(0.5)
     shot("fallo")
-    print("en pantalla:", re.findall(r'(?:text|content-desc)="([^"]+)"', x))
+    print("en pantalla:", re.findall(r'(?:text|content-desc)="([^"]+)"', x), out.strip()[-300:], x[:600])
+    sh(f"kill -3 {pid()}"); time.sleep(3)
+    print(sh("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'"))
     raise AssertionError(f"no aparece «{text}»")
 
 

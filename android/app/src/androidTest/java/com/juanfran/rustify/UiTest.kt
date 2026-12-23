@@ -20,9 +20,15 @@ class UiTest {
     private val shots = File(inst.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
 
     private fun shot(name: String) { SystemClock.sleep(700); d.takeScreenshot(File(shots, "$name.png")) }
-    private fun find(text: String) = d.wait(Until.findObject(By.text(text)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece «$text»", it) }
-    private fun desc(text: String) = d.wait(Until.findObject(By.desc(text)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece [$text]", it) }
-    private fun tag(id: String) = d.wait(Until.findObject(By.res(id)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece #$id", it) }
+    private fun fallo() {
+        val main = android.os.Looper.getMainLooper().thread.stackTrace.take(25).joinToString("\n  ")
+        val tree = java.io.ByteArrayOutputStream().also { o -> runCatching { d.dumpWindowHierarchy(o) }.onFailure { o.write("$it".toByteArray()) } }
+        println("HILO PRINCIPAL:\n  $main\nPANTALLA: ${tree.toString().take(1500)}")
+        shot("fallo")
+    }
+    private fun find(text: String) = d.wait(Until.findObject(By.text(text)), 10_000).also { if (it == null) fallo(); assertNotNull("no aparece «$text»", it) }
+    private fun desc(text: String) = d.wait(Until.findObject(By.desc(text)), 10_000).also { if (it == null) fallo(); assertNotNull("no aparece [$text]", it) }
+    private fun tag(id: String) = d.wait(Until.findObject(By.res(id)), 10_000).also { if (it == null) fallo(); assertNotNull("no aparece #$id", it) }
     private fun number() = tag("titulo").text.substringAfterLast(' ').toInt()
     /** Segundos desde el principio de la primera canción (duran 60 s), por si el emulador va lento. */
     private fun secs() = (number() - 1) * 60 + tag("tiempo").text.split(":").fold(0) { a, s -> a * 60 + s.toInt() }

@@ -12,13 +12,20 @@ adb logcat -c
 adb shell am instrument -w $P.test/androidx.test.runner.AndroidJUnitRunner | tee salida.txt
 if ! grep -q "^OK (" salida.txt; then
     mal=1
-    echo "== registro =="; adb logcat -d | grep -E "AndroidRuntime|ExoPlayerImplInternal|FATAL" | tail -60
+    echo "== registro =="; adb logcat -d | grep -E "AndroidRuntime|FATAL|System.out" | tail -90
 fi
+# Qué hacía el hilo principal si la app se quedó sin responder.
+hilos() {
+    adb root >/dev/null; sleep 2; adb wait-for-device
+    adb logcat -d | grep -E "ANR in|Reason:|Load:|Skipped|slow|% .*(rustify|system_server|dexopt|dex2oat)" | tail -25
+    adb shell 'cat /data/anr/*' | tr -d '\r' | awk '/Cmd line:/{r=/rustify/; if(r)print} r&&/^"main"/{p=1;n=0} p{print; if(++n>45||/^$/)p=0}' | head -150
+}
+[ $mal = 1 ] && { echo "== hilos =="; hilos; adb shell 'rm -f /data/anr/*'; }
 rm -rf capturas && mkdir -p capturas && adb pull /sdcard/Android/data/$P/files/shots capturas/interna >/dev/null 2>&1
 adb uninstall $P.test >/dev/null; adb uninstall $P >/dev/null
 
 echo "== 2. El APK final, desde fuera =="
-python3 prueba_final.py $APK/release/app-release.apk || mal=1
+python3 prueba_final.py $APK/release/app-release.apk || { mal=1; echo "== hilos =="; hilos; }
 
 for f in capturas/*/*.png; do
     [ -f "$f" ] || continue
