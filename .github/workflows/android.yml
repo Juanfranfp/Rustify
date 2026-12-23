@@ -51,7 +51,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Pruebas contra YouTube real
         env: { LIVE: "1" }
-        run: ./gradlew --console=plain testReleaseUnitTest --tests '*LiveTest' -i | grep -E "LIVE|LiveTest >|AppError|Caused|error:|BUILD|e: "
+        run: |
+          set -o pipefail
+          ./gradlew --console=plain testReleaseUnitTest --tests '*LiveTest' -i | grep -E "LIVE|LiveTest >|AppError|Caused|error:|BUILD|e: "
 
   emulador:
     runs-on: ubuntu-latest
