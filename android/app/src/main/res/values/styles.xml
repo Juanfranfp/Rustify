@@ -1,0 +1,8 @@
+<resources>
+    <color name="fondo">#12121A</color>
+    <style name="Theme.Rustify" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fondo</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/fondo</item>
+    </style>
+</resources>
