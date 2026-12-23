@@ -154,7 +154,7 @@ class PlaybackService : MediaSessionService() {
                 return
             }
             val next = player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { player.getMediaItemAt(it).mediaId }
-            if (cause?.id != null && cause.id != id && cause.id == next) {
+            if (next != null && next != id && cause?.id == next) {
                 // La que falla es la siguiente, que se prepara antes de que acabe esta: esta ya ha sonado
                 // entera, así que no se le pide otra URL. Se pasa a la siguiente con su único reintento.
                 YouTube.forget(next)
