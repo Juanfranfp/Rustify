@@ -48,12 +48,12 @@ class PlayerState(context: Context) {
         future = f
         f.addListener({
             if (future !== f || f.isCancelled) return@addListener
-            c = runCatching { f.get() }.getOrNull()?.also {
-                it.addListener(listener)
-                sync()
-                pending?.invoke(it)
-                pending = null
-            }
+            val now = runCatching { f.get() }.getOrNull() ?: return@addListener
+            c = now // antes de sync(), que lo lee
+            now.addListener(listener)
+            sync()
+            pending?.invoke(now)
+            pending = null
         }, MoreExecutors.directExecutor())
     }
 

@@ -83,7 +83,9 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val http = DefaultHttpDataSource.Factory().setUserAgent(YouTube.streamUserAgent)
         val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http)) { spec ->
-            if (spec.uri.scheme == "rustify") spec.withUri(Graph.audio(spec.uri.lastPathSegment!!)) else spec
+            if (spec.uri.scheme != "rustify") return@Factory spec
+            val id = spec.uri.lastPathSegment!!
+            try { spec.withUri(Graph.audio(id)) } catch (e: AppError) { throw e.also { it.id = id } }
         }
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(source).setLoadErrorHandlingPolicy(RetryPolicy))
@@ -131,7 +133,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-            retried = null
+            if (retried != item?.mediaId) retried = null // puede venir ya gastado de la precarga
             counted = null
             if (player.isPlaying) onIsPlayingChanged(true)
             save()
@@ -143,11 +145,22 @@ class PlaybackService : MediaSessionService() {
 
         override fun onPlayerError(error: PlaybackException) {
             val id = player.currentMediaItem?.mediaId ?: return
-            val why = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is AppError }?.message
+            val cause = generateSequence<Throwable>(error) { it.cause }.firstNotNullOfOrNull { it as? AppError }
+            val why = cause?.message
             if (!online()) {
                 // Sin red no tiene sentido saltar canciones: se queda aquí y al dar a Play sigue.
                 Graph.playError.value = "Sin conexión a internet."
                 player.pause()
+                return
+            }
+            val next = player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { player.getMediaItemAt(it).mediaId }
+            if (cause?.id != null && cause.id != id && cause.id == next) {
+                // La que falla es la siguiente, que se prepara antes de que acabe esta: esta ya ha sonado
+                // entera, así que no se le pide otra URL. Se pasa a la siguiente con su único reintento.
+                YouTube.forget(next)
+                player.seekToNextMediaItem()
+                retried = next
+                player.prepare()
                 return
             }
             if (retried != id) {

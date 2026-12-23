@@ -14,7 +14,10 @@ data class Track(val id: String, val title: String, val artist: String = "", val
 data class Playlist(val name: String, val tracks: List<Track> = emptyList(), val id: String = UUID.randomUUID().toString())
 
 /** Error con un mensaje que se puede enseñar tal cual. */
-class AppError(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
+class AppError(message: String, cause: Throwable? = null) : java.io.IOException(message, cause) {
+    /** Canción a la que se refiere, si se sabe. */
+    var id: String? = null
+}
 
 val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
 

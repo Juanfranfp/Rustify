@@ -27,7 +27,15 @@ def shot(name):
 
 def media(key):
     """Lo mismo que envían unos auriculares."""
-    sh(f"{'cmd media_session' if SDK >= 29 else 'media'} dispatch {key}")
+    if SDK == 28:  # aquí `media dispatch` no dice quién llama y eso cierra Media3; unos auriculares sí lo dicen
+        sh("input keyevent " + {"play-pause": "85", "next": "87"}[key])
+    else:
+        sh(f"{'cmd media_session' if SDK >= 29 else 'media'} dispatch {key}")
+
+
+def pid():
+    m = re.search(r"^\S+\s+(\d+).*\b%s\s*$" % re.escape(P), sh("ps") + sh("ps -A"), re.M)
+    return m and m.group(1)
 
 
 def tap(text, timeout=25):
@@ -104,6 +112,7 @@ def main(apk):
     sh(f"monkey -p {P} -c android.intent.category.LAUNCHER 1")
     tap("Biblioteca"); tap("Coche"); tap("Reproducir")
     wait("suena", lambda: playing()[0] and playing()[1] > 1)
+    first = pid()
     shot("2-sonando")
 
     sh("input keyevent 3"); time.sleep(1); sh("input keyevent 223")
@@ -118,6 +127,7 @@ def main(apk):
     media("play-pause"); wait("sigue desde los auriculares", lambda: playing()[0])
     media("next"); wait("siguiente desde los auriculares", lambda: "Prueba 3" in playing()[2])
     media("play-pause"); wait("pausa", lambda: not playing()[0])
+    assert first and pid() == first, f"la app se cerró por el camino: {first} -> {pid()}"
 
     print("== memoria =="); print("\n".join(l for l in sh(f"dumpsys meminfo {P}").splitlines() if "TOTAL" in l)[:300])
 
@@ -133,7 +143,7 @@ def main(apk):
     tap("Buscar"); time.sleep(1)
     tap("Canción, artista o enlace"); sh("input text queen"); sh("input keyevent 66"); time.sleep(12)
     shot("4-busqueda")
-    assert sh(f"ps | grep {P}") or sh(f"ps -A | grep {P}"), "la app se ha cerrado"
+    assert pid(), "la app se ha cerrado"
 
 
 try:

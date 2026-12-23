@@ -1,5 +1,6 @@
 package com.juanfran.rustify
 
+import android.app.Activity
 import android.content.Intent
 import android.os.SystemClock
 import androidx.media3.common.Player
@@ -18,22 +19,35 @@ import java.io.File
 class PlaybackTest {
     private val ctx get() = inst.targetContext
     private lateinit var p: PlayerState
+    private var screen: Activity? = null
 
     @Before fun setup() {
-        onMain { stop() }
-        SystemClock.sleep(500)
+        close()
         File(ctx.filesDir, "session.json").delete()
         Prefs(ctx).apply { autoplay = false; shuffle = false }
         Graph.playError.value = null
         Graph.radio = { emptyList() }
-        connect()
+        open()
+        describe = { "suena=${p.isPlaying} carga=${p.isLoading} pos=${p.position} i=${p.index} cola=${p.queue.size} error=${Graph.playError.value}" }
     }
 
-    private fun stop() = ctx.stopService(Intent(ctx, PlaybackService::class.java))
-    private fun connect() { p = onMain { PlayerState(ctx).also { it.connect() } } }
+    /** Con la app en pantalla: Android 15 no da el sonido a quien no se ve ni está sonando ya. */
+    private fun open() {
+        screen = inst.startActivitySync(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        p = onMain { PlayerState(ctx).also { it.connect() } }
+    }
+
+    private fun close() {
+        onMain { screen?.finish(); if (::p.isInitialized) p.disconnect() }
+        screen = null
+        SystemClock.sleep(1000)
+        onMain { ctx.stopService(Intent(ctx, PlaybackService::class.java)) }
+        SystemClock.sleep(1500)
+    }
 
     @After fun end() {
-        onMain { if (p.isPlaying) p.toggle(); p.disconnect() }
+        onMain { if (p.isPlaying) p.toggle() }
+        close()
     }
 
     private fun play(vararg n: Int) = onMain { p.play(n.map { t(it) }) }
@@ -120,8 +134,12 @@ class PlaybackTest {
     @Test fun failedPreloadIsNotRepeated() {
         val a = FakeAudio(bad = setOf("id2")); Graph.audio = a
         play(1, 2)
-        waitFor(15, "casi al final") { p.index == 0 && p.position > 3 }
-        assertEquals(listOf("id1", "id2"), a.calls.toList())
+        var heard = 0.0
+        waitFor(15, "pasa a la 2") { if (p.index == 0) heard = maxOf(heard, p.position); p.index == 1 }
+        assertTrue("la 1 suena casi entera: $heard", heard > 2.8)
+        waitFor(5, "se rinde") { Graph.playError.value == "bloqueado" && !p.isLoading }
+        SystemClock.sleep(2000)
+        assertEquals("a la 1 no se le vuelve a pedir", listOf("id1", "id2", "id2"), a.calls.toList())
     }
 
     @Test fun sessionIsRestoredPaused() {
@@ -130,10 +148,9 @@ class PlaybackTest {
         waitFor(15, "suena") { p.position > 1 }
         onMain { p.toggle() }
         waitFor(3, "pausa") { !p.isPlaying }
-        onMain { p.disconnect(); stop() }
-        SystemClock.sleep(1500)
+        close()
         val a = FakeAudio(); Graph.audio = a
-        connect()
+        open()
         waitFor(5, "recupera la cola") { p.queue.size == 2 }
         assertTrue(onMain { p.position } > 0.9)
         SystemClock.sleep(1000)

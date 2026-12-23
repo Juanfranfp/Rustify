@@ -29,8 +29,11 @@ fun <T> onMain(f: () -> T): T {
     return r!!.getOrThrow()
 }
 
+/** Lo que se añade a un fallo para entenderlo. */
+var describe: () -> String = { "" }
+
 fun waitFor(secs: Int, what: String, ok: () -> Boolean) {
     val end = SystemClock.elapsedRealtime() + secs * 1000
     while (SystemClock.elapsedRealtime() < end) { if (onMain(ok)) return; SystemClock.sleep(50) }
-    throw AssertionError("no ocurrió: $what")
+    throw AssertionError("no ocurrió: $what · ${onMain(describe)}")
 }

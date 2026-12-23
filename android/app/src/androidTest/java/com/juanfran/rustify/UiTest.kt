@@ -23,7 +23,9 @@ class UiTest {
     private fun find(text: String) = d.wait(Until.findObject(By.text(text)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece «$text»", it) }
     private fun desc(text: String) = d.wait(Until.findObject(By.desc(text)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece [$text]", it) }
     private fun tag(id: String) = d.wait(Until.findObject(By.res(id)), 10_000).also { if (it == null) shot("fallo"); assertNotNull("no aparece #$id", it) }
-    private fun secs() = tag("tiempo").text.split(":").fold(0) { a, s -> a * 60 + s.toInt() }
+    private fun number() = tag("titulo").text.substringAfterLast(' ').toInt()
+    /** Segundos desde el principio de la primera canción (duran 60 s), por si el emulador va lento. */
+    private fun secs() = (number() - 1) * 60 + tag("tiempo").text.split(":").fold(0) { a, s -> a * 60 + s.toInt() }
 
     @Test fun mainFlow() {
         val ctx = inst.targetContext
@@ -55,9 +57,10 @@ class UiTest {
         val after = secs()
         assertTrue("se paró en segundo plano: $before -> $after", after - before >= 14)
 
+        val n = number()
         desc("Siguiente").click()
-        assertTrue(d.wait(Until.hasObject(By.text("Canción de prueba 2")), 8000))
-        find("Cola").click(); find("Canción de prueba 3"); shot("6-cola")
+        assertTrue("pasa a la siguiente", d.wait(Until.hasObject(By.text("Canción de prueba ${n + 1}")), 8000))
+        find("Cola").click(); find("Canción de prueba ${n + 2}"); shot("6-cola")
         d.setOrientationLeft(); shot("7-horizontal"); d.setOrientationNatural()
         desc("Pausa").click(); desc("Reproducir")
     }
