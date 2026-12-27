@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![allow(deprecated)]
 
+mod artist;
 mod engine;
 mod integrations;
 mod log;
@@ -31,6 +32,18 @@ enum View {
     Liked,
     History,
     Stats,
+    Artist,
+}
+
+/// Página de un artista. Las canciones van llegando mientras está abierta.
+struct ArtistPage {
+    artist: artist::Artist,
+    tracks: Vec<Track>,
+    /// Mientras carga; al soltarlo, la carga se detiene.
+    rx: Option<Receiver<artist::Update>>,
+    progress: Option<(usize, usize)>,
+    missing: usize,
+    error: Option<String>,
 }
 
 enum RowAction {
@@ -57,6 +70,9 @@ struct App {
     results: Vec<Track>,
     search_rx: Option<Receiver<Result<Vec<Track>, String>>>,
     search_error: Option<String>,
+    artist: Option<artist::Artist>,
+    artist_rx: Option<Receiver<Option<artist::Artist>>>,
+    artist_page: Option<ArtistPage>,
     creating_playlist: bool,
     new_pl_name: String,
     seek_val: f64,
@@ -337,6 +353,9 @@ impl App {
             results: vec![],
             search_rx: None,
             search_error: None,
+            artist: None,
+            artist_rx: None,
+            artist_page: None,
             creating_playlist: false,
             new_pl_name: String::new(),
             seek_val: 0.0,
@@ -547,6 +566,18 @@ impl App {
         self.view = View::Home;
         let ctx = ctx.clone();
         let source = self.source();
+        // El artista se busca aparte, para no retrasar las canciones
+        self.artist = None;
+        self.artist_rx = None;
+        if yt::as_youtube_url(&q).is_none() {
+            let (atx, arx) = mpsc::channel();
+            self.artist_rx = Some(arx);
+            let (q, ctx) = (q.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = atx.send(artist::find(&q));
+                ctx.request_repaint();
+            });
+        }
         std::thread::spawn(move || {
             let _ = tx.send(yt::search_in(source, &q, 25));
             ctx.request_repaint();
@@ -563,6 +594,42 @@ impl App {
                 }
             }
         }
+    }
+
+    fn poll_artist(&mut self) {
+        if let Some(rx) = &self.artist_rx {
+            if let Ok(a) = rx.try_recv() {
+                self.artist_rx = None;
+                self.artist = a;
+            }
+        }
+        let Some(page) = &mut self.artist_page else { return };
+        while let Some(u) = page.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            match u {
+                artist::Update::Tracks(list) => page.tracks.extend(list),
+                artist::Update::Progress(n, total) => page.progress = Some((n, total)),
+                artist::Update::Done { missing } => {
+                    page.missing = missing;
+                    page.rx = None;
+                }
+                artist::Update::Failed(e) => {
+                    page.error = Some(e);
+                    page.rx = None;
+                }
+            }
+        }
+    }
+
+    fn open_artist(&mut self, a: artist::Artist, ctx: &egui::Context) {
+        self.view = View::Artist;
+        // Si ya estaba cargado (o cargando) y sin fallos, vale el que hay
+        if self.artist_page.as_ref().is_some_and(|p| p.artist.id == a.id && p.error.is_none() && p.missing == 0) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.artist_page = Some(ArtistPage { artist: a.clone(), tracks: vec![], rx: Some(rx), progress: None, missing: 0, error: None });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || artist::load(&a, &tx, || ctx.request_repaint()));
     }
 
     fn poll_import(&mut self) {
@@ -1528,6 +1595,7 @@ impl App {
                     View::Liked => "liked".to_string(),
                     View::History => "hist".to_string(),
                     View::Stats => "stats".to_string(),
+                    View::Artist => format!("artist{}", self.artist_page.as_ref().map_or("", |p| &p.artist.id)),
                 })
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.view {
@@ -1555,6 +1623,7 @@ impl App {
                         self.track_rows(ui, &list, current_id.as_deref(), true, playing);
                     }
                     View::Stats => self.stats_view(ui),
+                    View::Artist => self.artist_view(ui, current_id.as_deref(), playing),
                     View::History => {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Escuchado recientemente").font(bold(34.0)).color(TEXT));
@@ -1583,6 +1652,14 @@ impl App {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(format!("Resultados de «{}»", self.last_query)).font(bold(24.0)).color(TEXT));
             ui.add_space(8.0);
+            if let Some(a) = self.artist.clone() {
+                if self.artist_card(ui, &a) {
+                    let ctx = ui.ctx().clone();
+                    self.open_artist(a, &ctx);
+                    return;
+                }
+                ui.add_space(10.0);
+            }
             if self.search_rx.is_some() && self.results.is_empty() {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -1678,6 +1755,85 @@ impl App {
             self.send(Cmd::PlayList(self.data.playlists[i].tracks.clone(), start));
         } else if let Some(i) = open {
             self.view = View::Playlist(i);
+        }
+    }
+
+    /// Tarjeta del artista encima de los resultados. Devuelve si se ha pulsado.
+    fn artist_card(&mut self, ui: &mut egui::Ui, a: &artist::Artist) -> bool {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 92.0), Sense::click());
+        let p = ui.painter().clone();
+        p.rect_filled(r, 14, white(if resp.hovered() { 30 } else { 14 }));
+        let photo = Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(68.0, 68.0));
+        let art = if a.photo.is_empty() { None } else { self.thumbs.get(&a.photo) };
+        theme::art(ui, photo, art.as_ref().map(|x| &x.square), 34);
+        let x = photo.max.x + 16.0;
+        let hint_w = 150.0;
+        let tw = (r.max.x - hint_w - 24.0 - x).max(60.0);
+        text_trunc(&p, pos2(x, r.min.y + 20.0), &a.name, bold(22.0), TEXT, tw);
+        let info = if a.info.is_empty() { "Artista".to_string() } else { format!("Artista · {}", a.info) };
+        text_trunc(&p, pos2(x, r.min.y + 52.0), &info, reg(13.5), TEXT_DIM, tw);
+        p.text(pos2(r.max.x - 18.0, r.center().y), egui::Align2::RIGHT_CENTER, "Todas sus canciones", bold(13.5), if resp.hovered() { TEXT } else { self.accent });
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
+    fn artist_view(&mut self, ui: &mut egui::Ui, current_id: Option<&str>, playing: bool) {
+        // Se saca mientras se dibuja, para no copiar cientos de canciones en cada cuadro
+        let Some(page) = self.artist_page.take() else {
+            self.view = View::Home;
+            return;
+        };
+        let mut retry = false;
+        if ui.button("Volver a la búsqueda").clicked() {
+            self.view = View::Home;
+        }
+        ui.add_space(6.0);
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
+        let p = ui.painter().clone();
+        let photo = Rect::from_min_size(head.min + vec2(12.0, 8.0), vec2(132.0, 132.0));
+        let art = if page.artist.photo.is_empty() { None } else { self.thumbs.get(&page.artist.photo) };
+        theme::art(ui, photo, art.as_ref().map(|a| &a.square), 66);
+        let x = photo.max.x + 24.0;
+        let tw = (head.max.x - x - 10.0).max(60.0);
+        p.text(pos2(x, head.min.y + 38.0), egui::Align2::LEFT_BOTTOM, "Artista", reg(13.0), TEXT_DIM);
+        text_trunc(&p, pos2(x, head.min.y + 42.0), &page.artist.name, bold(42.0), TEXT, tw);
+        let mut meta = page.artist.info.clone();
+        if !page.tracks.is_empty() {
+            let sep = if meta.is_empty() { "" } else { " · " };
+            meta = format!("{} canciones{sep}{meta}", page.tracks.len());
+        }
+        text_trunc(&p, pos2(x, head.min.y + 102.0), &meta, reg(14.0), TEXT_DIM, tw);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            if !page.tracks.is_empty() && icon_button(ui, 56.0, Icon::Play, Some(self.accent)).on_hover_text("Reproducir").clicked() {
+                let start = if self.data.shuffle { rand_index(page.tracks.len()) } else { 0 };
+                self.send(Cmd::PlayList(page.tracks.clone(), start));
+            }
+            if page.rx.is_some() {
+                ui.add_space(6.0);
+                ui.spinner();
+                let txt = match page.progress {
+                    Some((n, total)) => format!("Buscando el resto en sus discos ({n} de {total})…"),
+                    None => "Buscando sus canciones…".to_string(),
+                };
+                ui.label(egui::RichText::new(txt).color(TEXT_DIM));
+            } else if page.missing > 0 {
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(format!("Faltan canciones: no se han podido leer {} discos.", page.missing)).color(TEXT_DIM));
+                retry = ui.button("Reintentar").clicked();
+            }
+        });
+        ui.add_space(10.0);
+        if let Some(e) = &page.error {
+            ui.colored_label(Color32::from_rgb(255, 120, 120), e);
+            retry |= ui.button("Reintentar").clicked();
+        }
+        self.track_rows(ui, &page.tracks, current_id, true, playing);
+        if retry {
+            let ctx = ui.ctx().clone();
+            self.open_artist(page.artist, &ctx);
+        } else {
+            self.artist_page = Some(page);
         }
     }
 
@@ -2710,6 +2866,7 @@ impl eframe::App for App {
         }
         self.thumbs.poll(&ctx);
         self.poll_search();
+        self.poll_artist();
         self.poll_import();
         let st = self.shared.lock().map(|s| s.clone()).unwrap_or_default();
         self.count_play(&st);

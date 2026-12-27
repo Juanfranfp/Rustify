@@ -106,7 +106,8 @@ fn base_url() -> String {
 }
 
 fn fetch_decode(id: &str) -> Result<Decoded, String> {
-    let url = format!("{}/{}/mqdefault.jpg", base_url(), id);
+    // Las fotos de artista llegan con su dirección completa
+    let url = if id.starts_with("https://") { id.to_string() } else { format!("{}/{}/mqdefault.jpg", base_url(), id) };
     let mut resp = ureq::get(&url).call().map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();
     resp.body_mut()
