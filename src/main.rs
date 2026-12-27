@@ -2560,6 +2560,9 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.set_width(460.0);
+                // En pantallas bajas se desplaza el contenido; los botones quedan siempre a la vista
+                let max_h = (ctx.content_rect().height() - 130.0).max(120.0);
+                egui::ScrollArea::vertical().id_salt("import_body").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 ui.label(egui::RichText::new("Importar de Spotify").font(bold(22.0)).color(TEXT));
                 ui.add_space(4.0);
                 ui.label(
@@ -2567,12 +2570,7 @@ impl App {
                         .color(TEXT_DIM),
                 );
                 ui.add_space(10.0);
-                let edit = egui::TextEdit::multiline(&mut self.import_link)
-                    .hint_text("https://open.spotify.com/playlist/…")
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY)
-                    .margin(vec2(12.0, 10.0));
-                ui.add_enabled(!st.running, edit);
+                links_box(ui, &mut self.import_link, !st.running);
                 ui.add_space(6.0);
                 egui::CollapsingHeader::new(egui::RichText::new("¿Playlist de más de 100 canciones?").color(TEXT_DIM)).show(ui, |ui| {
                     ui.label("Spotify solo deja leer 100 canciones por enlace de playlist.");
@@ -2630,6 +2628,7 @@ impl App {
                         }
                     }
                 }
+                });
                 ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let can = !st.running && spotify::looks_importable(&self.import_link);
@@ -2656,6 +2655,37 @@ impl App {
         if modal.should_close() && !st.running {
             self.import_open = false;
         }
+    }
+}
+
+/// Cuadro para pegar enlaces de Spotify. Mide siempre lo mismo: si no caben, se desplaza por dentro.
+fn links_box(ui: &mut egui::Ui, text: &mut String, enabled: bool) {
+    const ROWS: usize = 5;
+    let height = ui.text_style_height(&egui::TextStyle::Body) * ROWS as f32;
+    let frame = egui::Frame::new()
+        .fill(ui.visuals().text_edit_bg_color())
+        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("import_links")
+                .min_scrolled_height(height)
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let edit = egui::TextEdit::multiline(text)
+                        .hint_text("https://open.spotify.com/playlist/…")
+                        .frame(egui::Frame::NONE)
+                        .desired_rows(ROWS)
+                        .desired_width(f32::INFINITY);
+                    // Solo se desactiva el texto: la lista se puede seguir recorriendo mientras importa
+                    ui.add_enabled(enabled, edit).has_focus()
+                })
+                .inner
+        });
+    if frame.inner {
+        let v = ui.visuals();
+        ui.painter().rect_stroke(frame.response.rect, v.widgets.inactive.corner_radius, v.selection.stroke, egui::StrokeKind::Inside);
     }
 }
 
@@ -2998,6 +3028,39 @@ impl eframe::App for App {
                 reg(11.0),
                 TEXT_FAINT,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Alto que ocupa el cuadro de enlaces tras varios fotogramas.
+    fn links_box_height(links: usize, enabled: bool) -> f32 {
+        let ctx = egui::Context::default();
+        let mut text = "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abcdef0123456789\n".repeat(links);
+        let mut h = 0.0;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 560.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.set_width(460.0);
+                h = ui.scope(|ui| links_box(ui, &mut text, enabled)).response.rect.height();
+            });
+            out.textures_delta.clear();
+        }
+        h
+    }
+
+    #[test]
+    fn links_box_does_not_grow() {
+        for enabled in [true, false] {
+            let empty = links_box_height(0, enabled);
+            assert!(empty > 60.0, "cuadro demasiado bajo: {empty}");
+            for n in [1, 5, 100, 1000] {
+                let h = links_box_height(n, enabled);
+                assert!((h - empty).abs() < 0.5, "con {n} enlaces mide {h}, vacío {empty}");
+            }
         }
     }
 }
