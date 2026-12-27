@@ -102,7 +102,11 @@ fn agent() -> ureq::Agent {
 
 /// El artista al que se refiere la búsqueda, si es que se refiere a uno.
 pub fn find(query: &str) -> Option<Artist> {
-    match post(&agent(), "search", json!({ "query": query, "params": ONLY_ARTISTS })) {
+    let agent = agent();
+    let ask = || post(&agent, "search", json!({ "query": query, "params": ONLY_ARTISTS }));
+    // Un segundo intento, por si ha sido un corte de red
+    let r = ask().or_else(|e| if matches!(e, Error::Blocked) { Err(e) } else { ask() });
+    match r {
         Ok(v) => parse_artists(&v).into_iter().find(|a| matches(query, &a.name)),
         Err(e) => {
             crate::log::log(&format!("Buscar artista: {}", e.text()));
